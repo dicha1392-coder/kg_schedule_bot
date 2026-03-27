@@ -327,18 +327,54 @@ async def schedule_today(update, context):
     chat_id = update.effective_chat.id
     tz = get_chat_tz(chat_id)
     now = datetime.now(tz)
-    weekday = now.weekday()
-    tasks = db.get_tasks_for_day(chat_id, weekday)
-    if not tasks:
-        await update.message.reply_text(f"📅 На *{DAY_NAMES_FULL[weekday]}* заданий нет.", parse_mode='Markdown')
+    now_local = now.replace(tzinfo=None)
+    weekday = now_local.weekday()
+    today_tasks = db.get_tasks_for_day(chat_id, weekday)
+    yesterday_tasks = db.get_tasks_for_day(chat_id, (weekday - 1) % 7)
+
+    def task_window(base_day: date, start_str: str, end_str: str):
+        start_t = datetime.strptime(start_str, '%H:%M').time()
+        end_t = datetime.strptime(end_str, '%H:%M').time()
+        start_dt = datetime.combine(base_day, start_t)
+        end_dt = datetime.combine(base_day, end_t)
+        if end_dt <= start_dt:
+            end_dt += timedelta(days=1)
+        return start_dt, end_dt
+
+    remaining = []
+    for t in today_tasks:
+        start_dt, end_dt = task_window(now_local.date(), t['start_time'], t['end_time'])
+        if end_dt > now_local:
+            remaining.append((start_dt, end_dt, t, False))
+
+    yesterday_date = now_local.date() - timedelta(days=1)
+    for t in yesterday_tasks:
+        if t['end_time'] <= t['start_time']:
+            start_dt, end_dt = task_window(yesterday_date, t['start_time'], t['end_time'])
+            if end_dt > now_local:
+                remaining.append((start_dt, end_dt, t, True))
+
+    if not remaining:
+        await update.message.reply_text(
+            f"📅 На *{DAY_NAMES_FULL[weekday]}* оставшихся заданий нет.",
+            parse_mode='Markdown'
+        )
         return
-    text = f"📅 *{DAY_NAMES_FULL[weekday]}:*\n\n"
-    for t in tasks:
+
+    remaining.sort(key=lambda x: x[0])
+    text = f"📅 *{DAY_NAMES_FULL[weekday]}: оставшиеся задания*\n\n"
+    for start_dt, end_dt, t, from_yesterday in remaining:
         ov = t['end_time'] < t['start_time']
         text += f"🎯 *{t['name']}* `{t['start_time']}` — `{t['end_time']}`"
-        if ov: text += " *(→ след. день)*"
+        if start_dt <= now_local < end_dt:
+            text += " *идёт сейчас*"
+        if from_yesterday:
+            text += " *(началось вчера)*"
+        elif ov:
+            text += " *(→ след. день)*"
         text += "\n"
-        if t['description']: text += f"   📝 {t['description']}\n"
+        if t['description']:
+            text += f"   📝 {t['description']}\n"
     await update.message.reply_text(text, parse_mode='Markdown')
 
 async def schedule_week(update, context):
