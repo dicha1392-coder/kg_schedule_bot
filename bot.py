@@ -57,18 +57,47 @@ def is_superadmin(user_id):
 async def check_admin_in_chat(bot, user_id, chat_id):
     try:
         m = await bot.get_chat_member(chat_id, user_id)
-        return m.status in (ChatMember.ADMINISTRATOR, ChatMember.OWNER)
+        status = getattr(m, 'status', None)
+        allowed = {
+            "administrator",
+            "creator",      # legacy Telegram status for owner
+            "owner",        # safety for potential aliases
+            getattr(ChatMember, "ADMINISTRATOR", "administrator"),
+            getattr(ChatMember, "OWNER", "creator"),
+            getattr(ChatMember, "CREATOR", "creator"),
+        }
+        return status in allowed
     except Exception as e:
         logger.error(f"get_chat_member: {e}")
         return False
 
 async def is_admin(update, context):
     uid = update.effective_user.id
-    if is_superadmin(uid): return True
-    if db.is_known_group_admin(uid): return True
+    if is_superadmin(uid):
+        return True
+
     chat = update.effective_chat
-    if chat.type == 'private': return False
-    return await check_admin_in_chat(context.bot, uid, chat.id)
+    if chat.type != 'private':
+        # В группе даем доступ текущим админам группы.
+        if await check_admin_in_chat(context.bot, uid, chat.id):
+            return True
+        # Fallback: если ранее верифицирован (обратная совместимость).
+        return db.is_known_group_admin(uid)
+
+    # Личка: если уже верифицирован — ок.
+    if db.is_known_group_admin(uid):
+        return True
+
+    # Авто-верификация: если пользователь админ хотя бы в одной подключенной группе.
+    manageable = await _get_manageable_chats(context.bot, uid)
+    if manageable:
+        user = update.effective_user
+        db.register_group_admin(uid, user.username or '', user.full_name or '')
+        if not db.get_admin_active_chat(uid):
+            db.set_admin_active_chat(uid, manageable[0]['chat_id'])
+        return True
+
+    return False
 
 def get_chat_tz(chat_id):
     chat = db.get_chat(chat_id)
