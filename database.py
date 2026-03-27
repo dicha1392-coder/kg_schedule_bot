@@ -142,6 +142,34 @@ class Database:
         rows = self.conn.execute("SELECT * FROM group_admins").fetchall()
         return [dict(r) for r in rows]
 
+    # ── Активная группа админа (для личного чата) ─────────────────────────────
+
+    def set_admin_active_chat(self, user_id: int, chat_id: int):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (f'admin_active_chat_{user_id}', str(chat_id))
+        )
+        self.conn.commit()
+
+    def get_admin_active_chat(self, user_id: int) -> Optional[int]:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key=?",
+            (f'admin_active_chat_{user_id}',)
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            return int(row['value'])
+        except (TypeError, ValueError):
+            return None
+
+    def clear_admin_active_chat(self, user_id: int):
+        self.conn.execute(
+            "DELETE FROM settings WHERE key=?",
+            (f'admin_active_chat_{user_id}',)
+        )
+        self.conn.commit()
+
     # ── Обратная совместимость ────────────────────────────────────────────────
     def set_notification_chat(self, chat_id: int, chat_title: str):
         self.register_chat(chat_id, chat_title)
