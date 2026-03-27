@@ -15,6 +15,7 @@ class Database:
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id     INTEGER NOT NULL,
                 day_of_week INTEGER NOT NULL,
                 name        TEXT NOT NULL,
                 start_time  TEXT NOT NULL,
@@ -23,14 +24,15 @@ class Database:
             );
 
             CREATE TABLE IF NOT EXISTS chats (
-                chat_id    INTEGER PRIMARY KEY,
-                chat_title TEXT DEFAULT ''
+                chat_id     INTEGER PRIMARY KEY,
+                chat_title  TEXT DEFAULT '',
+                timezone    TEXT DEFAULT 'Europe/Moscow',
+                oe_start_date TEXT DEFAULT NULL
             );
 
-            -- Известные администраторы групп (user_id → может управлять из лички)
             CREATE TABLE IF NOT EXISTS group_admins (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT DEFAULT '',
+                user_id   INTEGER PRIMARY KEY,
+                username  TEXT DEFAULT '',
                 full_name TEXT DEFAULT ''
             );
 
@@ -41,89 +43,98 @@ class Database:
         """)
         self.conn.commit()
 
-    # ── Задания ───────────────────────────────────────────────────────────────
+    # ── Задания (per-chat) ────────────────────────────────────────────────────
 
-    def add_task(self, day_of_week: int, name: str,
+    def add_task(self, chat_id: int, day_of_week: int, name: str,
                  start_time: str, end_time: str, description: str = '') -> int:
         cur = self.conn.execute(
-            "INSERT INTO tasks (day_of_week, name, start_time, end_time, description) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (day_of_week, name, start_time, end_time, description)
+            "INSERT INTO tasks (chat_id, day_of_week, name, start_time, end_time, description) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (chat_id, day_of_week, name, start_time, end_time, description)
         )
         self.conn.commit()
         return cur.lastrowid
 
-    def clear_all_tasks(self):
-        self.conn.execute("DELETE FROM tasks")
+    def clear_tasks(self, chat_id: int):
+        self.conn.execute("DELETE FROM tasks WHERE chat_id = ?", (chat_id,))
         self.conn.commit()
 
-    def get_tasks_for_day(self, day_of_week: int) -> list:
+    def get_tasks_for_day(self, chat_id: int, day_of_week: int) -> list:
         rows = self.conn.execute(
-            "SELECT * FROM tasks WHERE day_of_week = ? ORDER BY start_time",
-            (day_of_week,)
+            "SELECT * FROM tasks WHERE chat_id=? AND day_of_week=? ORDER BY start_time",
+            (chat_id, day_of_week)
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_all_tasks(self) -> list:
+    def get_all_tasks(self, chat_id: int) -> list:
         rows = self.conn.execute(
-            "SELECT * FROM tasks ORDER BY day_of_week, start_time"
+            "SELECT * FROM tasks WHERE chat_id=? ORDER BY day_of_week, start_time",
+            (chat_id,)
         ).fetchall()
         return [dict(r) for r in rows]
 
     def get_task_by_id(self, task_id: int) -> Optional[dict]:
-        row = self.conn.execute(
-            "SELECT * FROM tasks WHERE id = ?", (task_id,)
-        ).fetchone()
+        row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row) if row else None
 
     def delete_task(self, task_id: int):
-        self.conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        self.conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         self.conn.commit()
 
-    # ── Группы ────────────────────────────────────────────────────────────────
+    # ── Группы / альянсы ──────────────────────────────────────────────────────
 
-    def register_chat(self, chat_id: int, chat_title: str):
+    def register_chat(self, chat_id: int, chat_title: str, timezone: str = 'Europe/Moscow'):
         self.conn.execute(
-            "INSERT OR REPLACE INTO chats (chat_id, chat_title) VALUES (?, ?)",
-            (chat_id, chat_title)
+            "INSERT OR REPLACE INTO chats (chat_id, chat_title, timezone) VALUES (?, ?, ?)",
+            (chat_id, chat_title, timezone)
         )
         self.conn.commit()
 
+    def update_chat_timezone(self, chat_id: int, timezone: str):
+        self.conn.execute(
+            "UPDATE chats SET timezone=? WHERE chat_id=?", (timezone, chat_id)
+        )
+        self.conn.commit()
+
+    def update_oe_start(self, chat_id: int, date_str: str):
+        self.conn.execute(
+            "UPDATE chats SET oe_start_date=? WHERE chat_id=?", (date_str, chat_id)
+        )
+        self.conn.commit()
+
+    def get_chat(self, chat_id: int) -> Optional[dict]:
+        row = self.conn.execute("SELECT * FROM chats WHERE chat_id=?", (chat_id,)).fetchone()
+        return dict(row) if row else None
+
     def unregister_chat(self, chat_id: int):
-        self.conn.execute("DELETE FROM chats WHERE chat_id = ?", (chat_id,))
+        self.conn.execute("DELETE FROM chats WHERE chat_id=?", (chat_id,))
+        self.conn.execute("DELETE FROM tasks WHERE chat_id=?", (chat_id,))
         self.conn.commit()
 
     def get_all_chats(self) -> list:
-        rows = self.conn.execute("SELECT chat_id FROM chats").fetchall()
-        return [r['chat_id'] for r in rows]
-
-    def get_all_chats_full(self) -> list:
         rows = self.conn.execute("SELECT * FROM chats").fetchall()
         return [dict(r) for r in rows]
 
     def chat_is_registered(self, chat_id: int) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM chats WHERE chat_id = ?", (chat_id,)
-        ).fetchone()
+        row = self.conn.execute("SELECT 1 FROM chats WHERE chat_id=?", (chat_id,)).fetchone()
         return row is not None
 
-    # ── Администраторы групп ──────────────────────────────────────────────────
+    # ── Администраторы ────────────────────────────────────────────────────────
 
     def register_group_admin(self, user_id: int, username: str = '', full_name: str = ''):
-        """Запомнить пользователя как администратора одной из групп"""
         self.conn.execute(
             "INSERT OR REPLACE INTO group_admins (user_id, username, full_name) VALUES (?, ?, ?)",
-            (user_id, username or '', full_name or '')
+            (user_id, username, full_name)
         )
         self.conn.commit()
 
     def remove_group_admin(self, user_id: int):
-        self.conn.execute("DELETE FROM group_admins WHERE user_id = ?", (user_id,))
+        self.conn.execute("DELETE FROM group_admins WHERE user_id=?", (user_id,))
         self.conn.commit()
 
     def is_known_group_admin(self, user_id: int) -> bool:
         row = self.conn.execute(
-            "SELECT 1 FROM group_admins WHERE user_id = ?", (user_id,)
+            "SELECT 1 FROM group_admins WHERE user_id=?", (user_id,)
         ).fetchone()
         return row is not None
 
@@ -132,10 +143,9 @@ class Database:
         return [dict(r) for r in rows]
 
     # ── Обратная совместимость ────────────────────────────────────────────────
-
     def set_notification_chat(self, chat_id: int, chat_title: str):
         self.register_chat(chat_id, chat_title)
 
     def get_notification_chat(self) -> Optional[int]:
         chats = self.get_all_chats()
-        return chats[0] if chats else None
+        return chats[0]['chat_id'] if chats else None
