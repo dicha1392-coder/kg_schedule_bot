@@ -48,8 +48,10 @@ async def is_group_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     try:
         member = await context.bot.get_chat_member(chat.id, user_id)
+        logger.info(f"Проверка прав: user_id={user_id}, chat_id={chat.id}, status={member.status}")
         return member.status in (ChatMember.ADMINISTRATOR, ChatMember.OWNER)
-    except Exception:
+    except Exception as e:
+        logger.error(f"Ошибка проверки прав: user_id={user_id}, chat_id={chat.id}, error={e}")
         return False
 
 
