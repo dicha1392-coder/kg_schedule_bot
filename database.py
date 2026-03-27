@@ -22,13 +22,18 @@ class Database:
                 description TEXT DEFAULT ''
             );
 
-            -- Зарегистрированные группы (каждая получает уведомления)
             CREATE TABLE IF NOT EXISTS chats (
                 chat_id    INTEGER PRIMARY KEY,
                 chat_title TEXT DEFAULT ''
             );
 
-            -- Глобальные настройки
+            -- Известные администраторы групп (user_id → может управлять из лички)
+            CREATE TABLE IF NOT EXISTS group_admins (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT DEFAULT '',
+                full_name TEXT DEFAULT ''
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT
@@ -47,6 +52,10 @@ class Database:
         )
         self.conn.commit()
         return cur.lastrowid
+
+    def clear_all_tasks(self):
+        self.conn.execute("DELETE FROM tasks")
+        self.conn.commit()
 
     def get_tasks_for_day(self, day_of_week: int) -> list:
         rows = self.conn.execute(
@@ -71,7 +80,7 @@ class Database:
         self.conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         self.conn.commit()
 
-    # ── Группы (мульти-чат) ───────────────────────────────────────────────────
+    # ── Группы ────────────────────────────────────────────────────────────────
 
     def register_chat(self, chat_id: int, chat_title: str):
         self.conn.execute(
@@ -97,6 +106,30 @@ class Database:
             "SELECT 1 FROM chats WHERE chat_id = ?", (chat_id,)
         ).fetchone()
         return row is not None
+
+    # ── Администраторы групп ──────────────────────────────────────────────────
+
+    def register_group_admin(self, user_id: int, username: str = '', full_name: str = ''):
+        """Запомнить пользователя как администратора одной из групп"""
+        self.conn.execute(
+            "INSERT OR REPLACE INTO group_admins (user_id, username, full_name) VALUES (?, ?, ?)",
+            (user_id, username or '', full_name or '')
+        )
+        self.conn.commit()
+
+    def remove_group_admin(self, user_id: int):
+        self.conn.execute("DELETE FROM group_admins WHERE user_id = ?", (user_id,))
+        self.conn.commit()
+
+    def is_known_group_admin(self, user_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM group_admins WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return row is not None
+
+    def get_all_group_admins(self) -> list:
+        rows = self.conn.execute("SELECT * FROM group_admins").fetchall()
+        return [dict(r) for r in rows]
 
     # ── Обратная совместимость ────────────────────────────────────────────────
 
