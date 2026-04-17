@@ -67,13 +67,31 @@ class Database:
 
             CREATE TABLE IF NOT EXISTS pending_confirmations (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_type    TEXT NOT NULL,   -- 'cyclic' or 'event'
+                task_type    TEXT NOT NULL,   -- 'cyclic', 'event', 'oe'
                 task_id      INTEGER NOT NULL,
                 chat_id      INTEGER NOT NULL,
                 trigger_time TEXT NOT NULL,   -- ISO format or timestamp
                 status       TEXT NOT NULL DEFAULT 'pending_take' -- 'pending_take', 'taken', 'completed'
             );
+            
+            CREATE TABLE IF NOT EXISTS oe_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                task_date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                status TEXT DEFAULT 'pending', -- pending, active, paused, skipped, completed
+                week_num INTEGER NOT NULL,
+                day_num INTEGER NOT NULL
+            );
         """)
+        try:
+            self.conn.execute("ALTER TABLE chats ADD COLUMN cyclic_thread_id INTEGER")
+        except sqlite3.OperationalError: pass
+        try:
+            self.conn.execute("ALTER TABLE chats ADD COLUMN event_thread_id INTEGER")
+        except sqlite3.OperationalError: pass
         self.conn.commit()
 
     # ── Задания Цикличные (tasks) ─────────────────────────────────────────────
@@ -338,3 +356,59 @@ class Database:
     def get_notification_chat(self) -> Optional[int]:
         chats = self.get_all_chats()
         return chats[0]['chat_id'] if chats else None
+
+    # ── Топики (Темы) ─────────────────────────────────────────────────────────
+
+    def set_chat_topic(self, chat_id: int, topic_type: str, thread_id: int):
+        if topic_type == 'cyclic':
+            self.conn.execute("UPDATE chats SET cyclic_thread_id = ? WHERE chat_id = ?", (thread_id, chat_id))
+        elif topic_type == 'event':
+            self.conn.execute("UPDATE chats SET event_thread_id = ? WHERE chat_id = ?", (thread_id, chat_id))
+        self.conn.commit()
+
+    # ── Огненная Экспедиция (OE) ──────────────────────────────────────────────
+
+    def add_oe_task(self, chat_id: int, name: str, task_date: str, start_time: str, end_time: str, week_num: int, day_num: int):
+        self.conn.execute(
+            "INSERT INTO oe_tasks (chat_id, name, task_date, start_time, end_time, week_num, day_num) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (chat_id, name, task_date, start_time, end_time, week_num, day_num)
+        )
+        self.conn.commit()
+        
+    def clear_oe_tasks(self, chat_id: int):
+        self.conn.execute("DELETE FROM oe_tasks WHERE chat_id = ?", (chat_id,))
+        self.conn.commit()
+        
+    def get_oe_tasks_for_date(self, chat_id: int, task_date: str):
+        cur = self.conn.execute(
+            "SELECT * FROM oe_tasks WHERE chat_id = ? AND task_date = ? AND status != 'skipped' ORDER BY start_time ASC",
+            (chat_id, task_date)
+        )
+        return [dict(row) for row in cur.fetchall()]
+        
+    def get_oe_tasks_for_week(self, chat_id: int, week_num: int):
+        cur = self.conn.execute(
+            "SELECT * FROM oe_tasks WHERE chat_id = ? AND week_num = ? ORDER BY task_date ASC, start_time ASC",
+            (chat_id, week_num)
+        )
+        return [dict(row) for row in cur.fetchall()]
+        
+    def get_all_oe_tasks(self, chat_id: int):
+        cur = self.conn.execute(
+            "SELECT * FROM oe_tasks WHERE chat_id = ? ORDER BY task_date ASC, start_time ASC",
+            (chat_id,)
+        )
+        return [dict(row) for row in cur.fetchall()]
+        
+    def get_oe_task_by_id(self, task_id: int):
+        cur = self.conn.execute("SELECT * FROM oe_tasks WHERE id = ?", (task_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+        
+    def update_oe_task_status(self, task_id: int, status: str):
+        self.conn.execute("UPDATE oe_tasks SET status = ? WHERE id = ?", (status, task_id))
+        self.conn.commit()
+
+    def set_oe_tasks_pending_for_week(self, chat_id: int, week_num: int):
+        self.conn.execute("UPDATE oe_tasks SET status = 'pending' WHERE chat_id = ? AND week_num = ? AND status != 'completed'", (chat_id, week_num))
+        self.conn.commit()

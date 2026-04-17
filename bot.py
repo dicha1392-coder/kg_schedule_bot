@@ -115,6 +115,8 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
         [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
         [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
+        [InlineKeyboardButton("🛡 Настроить Огненную Экспедицию (ОЭ)", callback_data="start_oe_setup")],
+        [InlineKeyboardButton("⚙️ Управление ОЭ (Расписание/Пауза)", callback_data="menu|oe_manage")],
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
     ]
     text = (
@@ -141,6 +143,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("📌 <b>Выберите группу:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
     elif action == "list_tasks":
         await _show_list_tasks(update, context)
+    elif action == "oe_manage":
+        await _show_oe_manage(update, context)
 
 async def setgroup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -169,11 +173,15 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
     
     # Получаем детали задания
     task_name = "Неизвестное задание"
-    if conf['task_type'] == 'cyclic':
+    task_type = conf['task_type']
+    if task_type == 'cyclic':
         t = db.get_cyclic_task_by_id(conf['task_id'])
         if t: task_name = t['name']
-    else:
+    elif task_type == 'event':
         t = db.get_event_task_by_id(conf['task_id'])
+        if t: task_name = t['name']
+    elif task_type == 'oe':
+        t = db.get_oe_task_by_id(conf['task_id'])
         if t: task_name = t['name']
 
     if action == "admin_take":
@@ -197,14 +205,27 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
             await q.edit_message_text("✅ Задание уже отмечено как поставленное.")
             return
         db.update_confirmation_status(conf_id, 'completed')
+        
+        if task_type == 'oe':
+            db.update_oe_task_status(conf['task_id'], 'active')
+            
         await q.edit_message_text(f"✅ Отлично! Вы подтвердили старт задания <b>{task_name}</b>.", parse_mode=ParseMode.HTML)
         
+        # Определяем нужную тему (топик) для отправки
+        thread_id = None
+        if chat:
+            thread_id = chat.get('cyclic_thread_id') if task_type in ('cyclic', 'oe') else chat.get('event_thread_id')
+        
         # Отправляем публичное уведомление в группу
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"🎮 <b>ЗАДАНИЕ НАЧАЛОСЬ / ПОСТАВЛЕНО!</b>\n\n⚔️ <b>{task_name}</b>",
-            parse_mode=ParseMode.HTML
-        )
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"🎮 <b>ЗАДАНИЕ НАЧАЛОСЬ / ПОСТАВЛЕНО!</b>\n\n⚔️ <b>{task_name}</b>",
+                parse_mode=ParseMode.HTML,
+                message_thread_id=thread_id
+            )
+        except Exception as e:
+            logger.error(f"Не удалось отправить сообщение в группу: {e}")
 
     elif action == "admin_finish_event":
         task_id = conf['task_id']
@@ -250,6 +271,24 @@ async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.register_chat(chat.id, chat.title or "Группа")
     db.register_group_admin(update.effective_user.id, update.effective_user.username, update.effective_user.full_name)
     await update.message.reply_text("✅ Группа подключена к боту!")
+
+async def cmd_set_oe_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (Chat.GROUP, Chat.SUPERGROUP): return
+    if not update.effective_message.message_thread_id:
+        await update.message.reply_text("Эту команду нужно писать внутри топика (темы)!")
+        return
+    db.set_chat_topic(chat.id, 'cyclic', update.effective_message.message_thread_id)
+    await update.message.reply_text("✅ Эта тема установлена для уведомлений ОЭ / Цикличных заданий!")
+
+async def cmd_set_event_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type not in (Chat.GROUP, Chat.SUPERGROUP): return
+    if not update.effective_message.message_thread_id:
+        await update.message.reply_text("Эту команду нужно писать внутри топика (темы)!")
+        return
+    db.set_chat_topic(chat.id, 'event', update.effective_message.message_thread_id)
+    await update.message.reply_text("✅ Эта тема установлена для разовых событий!")
 
 async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
@@ -416,6 +455,76 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message: await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 
+# ─── Настройка ОЭ (WIZARD) ────────────────────────────────────────────────────
+OE_START_DATE = 1
+
+async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    chat_id = db.get_admin_active_chat(q.from_user.id)
+    if not chat_id: return ConversationHandler.END
+    context.user_data['oe_chat_id'] = chat_id
+    
+    await q.edit_message_text(
+        "🛡 <b>Настройка Огненной Экспедиции (21 день)</b>\n\n"
+        "Шаг 1: Напишите дату старта ОЭ (понедельник первой недели) в формате <code>ДД.ММ.ГГГГ</code> (например: <code>15.04.2026</code>):",
+        parse_mode=ParseMode.HTML
+    )
+    return OE_START_DATE
+
+async def oe_setup_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    try:
+        dt = datetime.strptime(text, "%d.%m.%Y")
+        if dt.weekday() != 0:
+            await update.message.reply_text("⚠️ Внимание: дата старта должна быть понедельником. Попробуйте еще раз в формате <code>ДД.ММ.ГГГГ</code>:", parse_mode=ParseMode.HTML)
+            return OE_START_DATE
+    except ValueError:
+        await update.message.reply_text("❌ Ошибка формата. Попробуйте еще раз в формате <code>ДД.ММ.ГГГГ</code>:", parse_mode=ParseMode.HTML)
+        return OE_START_DATE
+        
+    # Генерируем кампанию
+    from oe_templates import generate_oe_campaign
+    generate_oe_campaign(context.user_data['oe_chat_id'], text, db)
+    
+    kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
+    await update.message.reply_text(
+        "✅ Расписание Огненной Экспедиции на 21 день успешно сгенерировано!\n"
+        "Теперь вы можете управлять им в меню «⚙️ Управление ОЭ».",
+        reply_markup=InlineKeyboardMarkup(kb)
+    )
+    return ConversationHandler.END
+
+# ─── Управление ОЭ (Просмотр и пауза) ─────────────────────────────────────────
+
+async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    chat_id = db.get_admin_active_chat(q.from_user.id)
+    if not chat_id: return
+    
+    # Показываем список заданий на сегодня и завтра
+    tz = get_chat_tz(chat_id)
+    now = datetime.now(tz)
+    today_str = now.strftime("%d.%m.%Y")
+    
+    tasks = db.get_oe_tasks_for_date(chat_id, today_str)
+    
+    text = f"⚙️ <b>Управление ОЭ</b>\n\n📅 <b>Сегодня ({today_str}):</b>\n"
+    if not tasks:
+        text += "Нет активных заданий ОЭ.\n"
+    else:
+        for t in tasks:
+            status_ico = "⏸" if t['status'] == 'paused' else "▶️"
+            text += f"{status_ico} <code>{t['start_time']}</code> {t['name']} (ID:{t['id']})\n"
+            
+    text += "\nДля паузы/отмены задания или для воскресного подтверждения будут добавлены отдельные кнопки."
+    
+    kb = [
+        [InlineKeyboardButton("⏸ Поставить на паузу/Возобновить по ID", callback_data="oe_action|pause")],
+        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]
+    ]
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
 # ─── Инициализация ────────────────────────────────────────────────────────────
 
 async def post_init(application: Application):
@@ -425,7 +534,9 @@ async def post_init(application: Application):
         BotCommand("start", "Главное меню (для админов)"),
         BotCommand("schedule", "Расписание на сегодня"),
         BotCommand("week", "Расписание на неделю"),
-        BotCommand("setchat", "Подключить группу к боту")
+        BotCommand("setchat", "Подключить группу к боту"),
+        BotCommand("set_oe_topic", "Тема для ОЭ (внутри топика)"),
+        BotCommand("set_event_topic", "Тема для событий (внутри топика)")
     ]
     await application.bot.set_my_commands(commands)
     logger.info("Команды бота успешно обновлены.")
@@ -437,12 +548,23 @@ def main():
     
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setchat", cmd_setchat))
+    app.add_handler(CommandHandler("set_oe_topic", cmd_set_oe_topic))
+    app.add_handler(CommandHandler("set_event_topic", cmd_set_event_topic))
     app.add_handler(CommandHandler("schedule", cmd_schedule))
     app.add_handler(CommandHandler("week", cmd_week))
     
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu\|"))
     app.add_handler(CallbackQueryHandler(setgroup_callback, pattern=r"^setgroup\|"))
-    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
+    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\||^oe_action\|"))
+    
+    oe_conv = ConversationHandler(
+        entry_points=[CallbackQueryHandler(oe_setup_start, pattern=r"^start_oe_setup$")],
+        states={
+            OE_START_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_date)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)]
+    )
+    app.add_handler(oe_conv)
     
     ev_conv = ConversationHandler(
         entry_points=[CallbackQueryHandler(ev_start, pattern=r"^start_add_event$")],

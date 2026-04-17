@@ -58,51 +58,31 @@ def calc_schedule(start_time_str: str, task_order: list) -> list:
 
     return result
 
-
-def format_schedule_preview(start_time: str, task_order: list, week_label: str) -> str:
-    """Форматирует превью расписания для отправки в Telegram."""
-    tasks = calc_schedule(start_time, task_order)
-    text = f"📋 *{week_label}* — старт `{start_time}`:\n\n"
-    for i, t in enumerate(tasks, 1):
-        overnight_mark = " *(→ след. день)*" if t['overnight'] else ""
-        text += f"{i}. *{t['name']}* `{t['start_time']}` — `{t['end_time']}`{overnight_mark}\n"
-    return text
-
-
-def parse_task_order(text: str, week: int) -> tuple:
-    """
-    Парсит строку с порядком заданий.
-    Возвращает (task_order, error) или (None, error_msg).
+def generate_oe_campaign(chat_id: int, start_date_str: str, db):
+    """Генерирует расписание ОЭ на 21 день вперед и записывает в БД."""
+    db.clear_oe_tasks(chat_id)
+    start_date = datetime.strptime(start_date_str, "%d.%m.%Y")
     
-    Формат: 'Башни Башни Стражи Стражи Титаны Титаны Золото'
-    или короткий: 'Б Б С С Т Т З' (Б=Башни, С=Стражи, Т=Титаны, П=ПВП, З=Золото)
-    """
-    SHORT_MAP = {
-        'б': 'Башни', 'с': 'Стражи', 'т': 'Титаны', 'п': 'ПВП', 'з': 'Золото',
-        'баш': 'Башни', 'стр': 'Стражи', 'тит': 'Титаны', 'пвп': 'ПВП', 'зол': 'Золото',
-    }
-
-    expected = 7 if week == 1 else 9
-    parts = text.strip().split()
-    result = []
-
-    for p in parts:
-        p_lower = p.lower().rstrip('.')
-        if p_lower in SHORT_MAP:
-            result.append(SHORT_MAP[p_lower])
-        elif p.capitalize() in TASK_TYPES:
-            result.append(p.capitalize())
-        elif p.lower() in [t.lower() for t in TASK_TYPES]:
-            matched = next(t for t in TASK_TYPES if t.lower() == p.lower())
-            result.append(matched)
+    for day in range(21):
+        current_date = start_date + timedelta(days=day)
+        date_str = current_date.strftime("%d.%m.%Y")
+        week_num = (day // 7) + 1 # 1, 2, 3
+        day_num = day + 1 # 1 to 21
+        
+        # Дни 1-6 (Пн-Сб) - первый шаблон
+        if day < 6:
+            tasks = calc_schedule("08:00", WEEK1_DEFAULT)
+        # С 7-го дня (Вс) и далее - второй шаблон
         else:
-            return None, f"Неизвестное задание: '{p}'. Доступные: {', '.join(TASK_TYPES.keys())}"
-
-    if len(result) != expected:
-        return None, (
-            f"Нужно ровно {expected} заданий, получено {len(result)}.\n"
-            f"Пример для {'недели 1' if week == 1 else 'недель 2-4'}:\n"
-            f"`{' '.join(WEEK1_DEFAULT if week == 1 else WEEK2_4_DEFAULT)}`"
-        )
-
-    return result, None
+            tasks = calc_schedule("03:00", WEEK2_4_DEFAULT)
+            
+        for t in tasks:
+            db.add_oe_task(
+                chat_id=chat_id,
+                name=t['name'],
+                task_date=date_str,
+                start_time=t['start_time'],
+                end_time=t['end_time'],
+                week_num=week_num,
+                day_num=day_num
+            )
