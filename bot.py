@@ -86,10 +86,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type in (Chat.GROUP, Chat.SUPERGROUP):
         await update.message.reply_text(
-            "🎮 *Бот расписания запущен!*\n\n"
+            "🎮 <b>Бот расписания запущен!</b>\n\n"
             "📅 /schedule — расписание на сегодня\n"
             "📆 /week — расписание на неделю\n",
-            parse_mode=ParseMode.MARKDOWN_V2
+            parse_mode=ParseMode.HTML
         )
         return
 
@@ -99,7 +99,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.message.reply_text(
             "👋 Привет! Я — бот расписания. Чтобы получить права администратора, "
-            "добавь меня в группу, дай права и напиши там `/setchat`."
+            "добавь меня в группу, дай права и напиши там <code>/setchat</code>.",
+            parse_mode=ParseMode.HTML
         )
 
 async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -117,14 +118,14 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
     ]
     text = (
-        f"🎮 *Главное меню администратора*\n\n"
-        f"📌 Текущая группа: *{escape_md(active_label)}*\n\n"
+        f"🎮 <b>Главное меню администратора</b>\n\n"
+        f"📌 Текущая группа: <b>{active_label}</b>\n\n"
         f"Выберите действие:"
     )
     if update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.MARKDOWN_V2)
+        await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
     else:
-        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.MARKDOWN_V2)
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -137,7 +138,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chats = await _get_manageable_chats(context.bot, q.from_user.id)
         kb = [[InlineKeyboardButton(f"📌 {c['chat_title']}", callback_data=f"setgroup|{c['chat_id']}")] for c in chats]
         kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
-        await q.edit_message_text("📌 *Выберите группу:*", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.MARKDOWN_V2)
+        await q.edit_message_text("📌 <b>Выберите группу:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
     elif action == "list_tasks":
         await _show_list_tasks(update, context)
 
@@ -184,37 +185,33 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
         kb = [[InlineKeyboardButton("✅ Я поставил(а) задание", callback_data=f"admin_done|{conf_id}")]]
         await q.edit_message_text(
             f"👤 Вы взяли в работу установку задания:\n"
-            f"⚔️ *{escape_md(task_name)}*\n"
-            f"📌 Группа: {escape_md(title)}\n\n"
+            f"⚔️ <b>{task_name}</b>\n"
+            f"📌 Группа: {title}\n\n"
             f"После того как поставите его в игре, нажмите кнопку ниже.",
             reply_markup=InlineKeyboardMarkup(kb),
-            parse_mode=ParseMode.MARKDOWN_V2
+            parse_mode=ParseMode.HTML
         )
-        # Опционально можно отправить сообщение в другие чаты админов, что задача взята, 
-        # но проще чтобы они просто видели обновленную кнопку (сообщения не редактируются у всех, 
-        # но при нажатии они получат алерт "Уже взято").
 
     elif action == "admin_done":
         if conf['status'] == 'completed':
             await q.edit_message_text("✅ Задание уже отмечено как поставленное.")
             return
         db.update_confirmation_status(conf_id, 'completed')
-        await q.edit_message_text(f"✅ Отлично! Вы подтвердили старт задания *{escape_md(task_name)}*.")
+        await q.edit_message_text(f"✅ Отлично! Вы подтвердили старт задания <b>{task_name}</b>.", parse_mode=ParseMode.HTML)
         
         # Отправляем публичное уведомление в группу
         await context.bot.send_message(
             chat_id=chat_id,
-            text=f"🎮 *ЗАДАНИЕ НАЧАЛОСЬ / ПОСТАВЛЕНО!*\n\n⚔️ *{escape_md(task_name)}*",
-            parse_mode=ParseMode.MARKDOWN_V2
+            text=f"🎮 <b>ЗАДАНИЕ НАЧАЛОСЬ / ПОСТАВЛЕНО!</b>\n\n⚔️ <b>{task_name}</b>",
+            parse_mode=ParseMode.HTML
         )
 
     elif action == "admin_finish_event":
-        # Для ручного завершения разового события
         task_id = conf['task_id']
         t = db.get_event_task_by_id(task_id)
         if t:
             db.delete_event_task(task_id)
-            await q.edit_message_text(f"✅ Разовое событие *{escape_md(t['name'])}* завершено и удалено из расписания.", parse_mode=ParseMode.MARKDOWN_V2)
+            await q.edit_message_text(f"✅ Разовое событие <b>{t['name']}</b> завершено и удалено из расписания.", parse_mode=ParseMode.HTML)
         else:
             await q.edit_message_text("❌ Событие уже было удалено.")
 
@@ -227,24 +224,24 @@ async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cyclic = db.get_all_cyclic_tasks(chat_id)
     events = db.get_all_event_tasks(chat_id)
     
-    text = "📄 *Список всех заданий*\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    text = "📄 <b>Список всех заданий</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     
     if cyclic:
-        text += "🔄 *Регулярные:*\n"
+        text += "🔄 <b>Регулярные:</b>\n"
         for t in cyclic:
-            text += f" • `[ID:{t['id']}]` {escape_md(DAY_NAMES_SHORT[t['day_of_week']])} {t['start_time']}-{t['end_time']} : {escape_md(t['name'])}\n"
+            text += f" • <code>[ID:{t['id']}]</code> {DAY_NAMES_SHORT[t['day_of_week']]} {t['start_time']}-{t['end_time']} : {t['name']}\n"
         text += "\n"
         
     if events:
-        text += "🔥 *Разовые события:*\n"
+        text += "🔥 <b>Разовые события:</b>\n"
         for t in events:
-            text += f" • `[ID:{t['id']}]` {escape_md(t['event_date'])} {t['event_time']} : {escape_md(t['name'])}\n"
+            text += f" • <code>[ID:{t['id']}]</code> {t['event_date']} {t['event_time']} : {t['name']}\n"
             
     if not cyclic and not events:
         text += "📭 Заданий нет."
         
     kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
-    await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.MARKDOWN_V2)
+    await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 # Базовые команды группы
 async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -266,35 +263,30 @@ async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cyclic = db.get_cyclic_tasks_for_day(chat_id, now.weekday())
     events = db.get_event_tasks_for_date(chat_id, date_str)
     
-    text = f"📅 *Расписание на сегодня* ({escape_md(date_str)})\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    text = f"📅 <b>Расписание на сегодня</b> ({date_str})\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     for t in cyclic:
-        text += f"🔄 `{t['start_time']} - {t['end_time']}` ⚔️ {escape_md(t['name'])}\n"
+        text += f"🔄 <code>{t['start_time']} - {t['end_time']}</code> ⚔️ {t['name']}\n"
     for t in events:
-        text += f"🔥 `{t['event_time']}` ⚔️ {escape_md(t['name'])}\n"
+        text += f"🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
         
     if not cyclic and not events: text += "😴 Заданий нет."
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN_V2)
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     chat_id = chat.id if chat.type in (Chat.GROUP, Chat.SUPERGROUP) else db.get_admin_active_chat(update.effective_user.id)
     if not chat_id: return
     
-    text = "📆 *Расписание на неделю*\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    text = "📆 <b>Расписание на неделю</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
     for day in range(7):
         tasks = db.get_cyclic_tasks_for_day(chat_id, day)
         if tasks:
-            text += f"\n📌 *{escape_md(DAY_NAMES_FULL[day])}*\n"
-            for t in tasks: text += f" `{t['start_time']}-{t['end_time']}` ⚔️ {escape_md(t['name'])}\n"
+            text += f"\n📌 <b>{DAY_NAMES_FULL[day]}</b>\n"
+            for t in tasks: text += f" <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
             
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN_V2)
-
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 # ─── Добавление Разового События (WIZARD) ───────────────────────────────────
-# Чтобы сделать всё на кнопках, можно сделать сложную клавиатуру, 
-# но для простоты текста названия админ должен написать ручками. 
-# Даты и время можно кнопками, но дату/время быстрее написать текстом "15.04 18:00".
-# В соответствии с планом: максимально интуитивно.
 
 async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -305,29 +297,28 @@ async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_chat_id'] = chat_id
     
     await q.edit_message_text(
-        "🔥 *Создание разового события*\n\n"
-        "Шаг 1: Напишите текстом **название события** (например: *Нашествие духов*):",
-        parse_mode=ParseMode.MARKDOWN_V2
+        "🔥 <b>Создание разового события</b>\n\n"
+        "Шаг 1: Напишите текстом <b>название события</b> (например: <i>Нашествие духов</i>):",
+        parse_mode=ParseMode.HTML
     )
     return EV_NAME
 
 async def ev_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_name'] = update.message.text
     await update.message.reply_text(
-        "Шаг 2: Напишите **дату и время** события в формате `ДД.ММ ЧЧ:ММ` (например: `25.04 19:30`):",
-        parse_mode=ParseMode.MARKDOWN_V2
+        "Шаг 2: Напишите <b>дату и время</b> события в формате <code>ДД.ММ ЧЧ:ММ</code> (например: <code>25.04 19:30</code>):",
+        parse_mode=ParseMode.HTML
     )
     return EV_DATE
 
 async def ev_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     try:
-        # Пытаемся распарсить дату. Привяжем текущий год.
         dt = datetime.strptime(f"{text}.{datetime.now().year}", "%d.%m %H:%M.%Y")
         context.user_data['ev_date_str'] = dt.strftime("%d.%m.%Y")
         context.user_data['ev_time_str'] = dt.strftime("%H:%M")
     except ValueError:
-        await update.message.reply_text("❌ Ошибка формата. Пожалуйста, используйте формат `ДД.ММ ЧЧ:ММ` (например: `25.04 19:30`):", parse_mode=ParseMode.MARKDOWN_V2)
+        await update.message.reply_text("❌ Ошибка формата. Пожалуйста, используйте формат <code>ДД.ММ ЧЧ:ММ</code> (например: <code>25.04 19:30</code>):", parse_mode=ParseMode.HTML)
         return EV_DATE
 
     kb = [
@@ -336,8 +327,9 @@ async def ev_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("Без уведомлений админам", callback_data="0")]
     ]
     await update.message.reply_text(
-        "Шаг 3: Выберите **время уведомлений для администраторов** (до старта):",
-        reply_markup=InlineKeyboardMarkup(kb)
+        "Шаг 3: Выберите <b>время уведомлений для администраторов</b> (до старта):",
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode=ParseMode.HTML
     )
     return EV_ADMIN_NOTIFY
 
@@ -351,8 +343,9 @@ async def ev_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("За 15 мин и в момент старта", callback_data="15,0")]
     ]
     await q.edit_message_text(
-        "Шаг 4: Выберите **время уведомлений для игроков** (публично в группу):",
-        reply_markup=InlineKeyboardMarkup(kb)
+        "Шаг 4: Выберите <b>время уведомлений для игроков</b> (публично в группу):",
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode=ParseMode.HTML
     )
     return EV_PLAYER_NOTIFY
 
@@ -370,7 +363,6 @@ async def ev_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
     await q.edit_message_text("✅ Разовое событие успешно добавлено!", reply_markup=InlineKeyboardMarkup(kb))
     return ConversationHandler.END
-
 
 # ─── Добавление Цикличного События (WIZARD) ─────────────────────────────────
 
@@ -391,8 +383,8 @@ async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if row: kb.append(row)
     
     await q.edit_message_text(
-        "🔄 *Создание регулярного задания*\n\nШаг 1: Выберите **день недели**:",
-        reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.MARKDOWN_V2
+        "🔄 <b>Создание регулярного задания</b>\n\nШаг 1: Выберите <b>день недели</b>:",
+        reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML
     )
     return CYC_DAY
 
@@ -400,17 +392,17 @@ async def cyc_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     context.user_data['cyc_day'] = int(q.data)
-    await q.edit_message_text("Шаг 2: Напишите **название** задания:")
+    await q.edit_message_text("Шаг 2: Напишите <b>название</b> задания:", parse_mode=ParseMode.HTML)
     return CYC_NAME
 
 async def cyc_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['cyc_name'] = update.message.text
-    await update.message.reply_text("Шаг 3: Напишите **время начала** (`ЧЧ:ММ`):", parse_mode=ParseMode.MARKDOWN_V2)
+    await update.message.reply_text("Шаг 3: Напишите <b>время начала</b> (<code>ЧЧ:ММ</code>):", parse_mode=ParseMode.HTML)
     return CYC_START
 
 async def cyc_start_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['cyc_start'] = update.message.text.strip()
-    await update.message.reply_text("Шаг 4: Напишите **время окончания** (`ЧЧ:ММ`):", parse_mode=ParseMode.MARKDOWN_V2)
+    await update.message.reply_text("Шаг 4: Напишите <b>время окончания</b> (<code>ЧЧ:ММ</code>):", parse_mode=ParseMode.HTML)
     return CYC_END
 
 async def cyc_end_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
