@@ -12,6 +12,7 @@ class Database:
         self._init_tables()
 
     def _init_tables(self):
+        # ── Старые таблицы (Cyclic Tasks) ──
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,12 +42,44 @@ class Database:
                 value TEXT
             );
         """)
+        
+        # ── Новые таблицы (Events, Todos, Confirmations) ──
+        self.conn.executescript("""
+            CREATE TABLE IF NOT EXISTS event_tasks (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id     INTEGER NOT NULL,
+                name        TEXT NOT NULL,
+                event_date  TEXT NOT NULL,
+                event_time  TEXT NOT NULL,
+                admin_notify_minutes  TEXT NOT NULL,
+                player_notify_minutes TEXT NOT NULL,
+                description TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS daily_todos (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id      INTEGER NOT NULL,
+                date         TEXT    NOT NULL,
+                publish_time TEXT    NOT NULL,
+                content      TEXT    NOT NULL,
+                published    INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS pending_confirmations (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_type    TEXT NOT NULL,   -- 'cyclic' or 'event'
+                task_id      INTEGER NOT NULL,
+                chat_id      INTEGER NOT NULL,
+                trigger_time TEXT NOT NULL,   -- ISO format or timestamp
+                status       TEXT NOT NULL DEFAULT 'pending_take' -- 'pending_take', 'taken', 'completed'
+            );
+        """)
         self.conn.commit()
 
-    # ── Задания (per-chat) ────────────────────────────────────────────────────
+    # ── Задания Цикличные (tasks) ─────────────────────────────────────────────
 
-    def add_task(self, chat_id: int, day_of_week: int, name: str,
-                 start_time: str, end_time: str, description: str = '') -> int:
+    def add_cyclic_task(self, chat_id: int, day_of_week: int, name: str,
+                        start_time: str, end_time: str, description: str = '') -> int:
         cur = self.conn.execute(
             "INSERT INTO tasks (chat_id, day_of_week, name, start_time, end_time, description) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -55,31 +88,157 @@ class Database:
         self.conn.commit()
         return cur.lastrowid
 
-    def clear_tasks(self, chat_id: int):
+    def clear_cyclic_tasks(self, chat_id: int):
         self.conn.execute("DELETE FROM tasks WHERE chat_id = ?", (chat_id,))
         self.conn.commit()
 
-    def get_tasks_for_day(self, chat_id: int, day_of_week: int) -> list:
+    def get_cyclic_tasks_for_day(self, chat_id: int, day_of_week: int) -> list:
         rows = self.conn.execute(
             "SELECT * FROM tasks WHERE chat_id=? AND day_of_week=? ORDER BY start_time",
             (chat_id, day_of_week)
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_all_tasks(self, chat_id: int) -> list:
+    def get_all_cyclic_tasks(self, chat_id: int) -> list:
         rows = self.conn.execute(
             "SELECT * FROM tasks WHERE chat_id=? ORDER BY day_of_week, start_time",
             (chat_id,)
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_task_by_id(self, task_id: int) -> Optional[dict]:
+    def get_cyclic_task_by_id(self, task_id: int) -> Optional[dict]:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row) if row else None
 
-    def delete_task(self, task_id: int):
+    def delete_cyclic_task(self, task_id: int):
         self.conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         self.conn.commit()
+        
+    # Обратная совместимость
+    def get_task_by_id(self, task_id: int) -> Optional[dict]:
+        return self.get_cyclic_task_by_id(task_id)
+    def delete_task(self, task_id: int):
+        self.delete_cyclic_task(task_id)
+    def add_task(self, chat_id: int, day_of_week: int, name: str, start_time: str, end_time: str, description: str = '') -> int:
+        return self.add_cyclic_task(chat_id, day_of_week, name, start_time, end_time, description)
+    def clear_tasks(self, chat_id: int):
+        self.clear_cyclic_tasks(chat_id)
+    def get_all_tasks(self, chat_id: int):
+        return self.get_all_cyclic_tasks(chat_id)
+
+    # ── Задания Разовые (event_tasks) ─────────────────────────────────────────
+
+    def add_event_task(self, chat_id: int, name: str, event_date: str, event_time: str,
+                       admin_notify: str, player_notify: str, description: str = '') -> int:
+        cur = self.conn.execute(
+            "INSERT INTO event_tasks (chat_id, name, event_date, event_time, admin_notify_minutes, player_notify_minutes, description) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (chat_id, name, event_date, event_time, admin_notify, player_notify, description)
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def get_event_tasks_for_date(self, chat_id: int, event_date: str) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM event_tasks WHERE chat_id=? AND event_date=? ORDER BY event_time",
+            (chat_id, event_date)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_all_event_tasks(self, chat_id: int) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM event_tasks WHERE chat_id=? ORDER BY event_date, event_time",
+            (chat_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_event_task_by_id(self, task_id: int) -> Optional[dict]:
+        row = self.conn.execute("SELECT * FROM event_tasks WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_event_task(self, task_id: int):
+        self.conn.execute("DELETE FROM event_tasks WHERE id=?", (task_id,))
+        self.conn.commit()
+
+    def clear_event_tasks(self, chat_id: int):
+        self.conn.execute("DELETE FROM event_tasks WHERE chat_id=?", (chat_id,))
+        self.conn.commit()
+
+    # ── Списки дел (daily_todos) ──────────────────────────────────────────────
+
+    def add_todo(self, chat_id: int, date: str, publish_time: str, content: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO daily_todos (chat_id, date, publish_time, content, published) "
+            "VALUES (?, ?, ?, ?, 0)",
+            (chat_id, date, publish_time, content)
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def get_todos_for_date(self, chat_id: int, date: str) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM daily_todos WHERE chat_id = ? AND date = ?",
+            (chat_id, date)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_pending_todos(self) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM daily_todos WHERE published = 0"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_todo_published(self, todo_id: int):
+        self.conn.execute(
+            "UPDATE daily_todos SET published = 1 WHERE id = ?", (todo_id,)
+        )
+        self.conn.commit()
+
+    def get_upcoming_todos(self, chat_id: int) -> list:
+        rows = self.conn.execute(
+            "SELECT * FROM daily_todos WHERE chat_id = ? AND published = 0 ORDER BY date, publish_time",
+            (chat_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_todo(self, todo_id: int):
+        self.conn.execute("DELETE FROM daily_todos WHERE id = ?", (todo_id,))
+        self.conn.commit()
+
+    def get_todo_by_id(self, todo_id: int) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT * FROM daily_todos WHERE id = ?", (todo_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    # ── Подтверждения админов (pending_confirmations) ─────────────────────────
+
+    def add_confirmation(self, task_type: str, task_id: int, chat_id: int, trigger_time: str) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO pending_confirmations (task_type, task_id, chat_id, trigger_time, status) "
+            "VALUES (?, ?, ?, ?, 'pending_take')",
+            (task_type, task_id, chat_id, trigger_time)
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def get_confirmation(self, conf_id: int) -> Optional[dict]:
+        row = self.conn.execute("SELECT * FROM pending_confirmations WHERE id=?", (conf_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_confirmation_status(self, conf_id: int, status: str):
+        self.conn.execute(
+            "UPDATE pending_confirmations SET status=? WHERE id=?",
+            (status, conf_id)
+        )
+        self.conn.commit()
+
+    def get_pending_confirmations_for_task(self, task_type: str, task_id: int, trigger_time: str) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT * FROM pending_confirmations WHERE task_type=? AND task_id=? AND trigger_time=? ORDER BY id DESC LIMIT 1",
+            (task_type, task_id, trigger_time)
+        ).fetchone()
+        return dict(row) if row else None
 
     # ── Группы / альянсы ──────────────────────────────────────────────────────
 
@@ -109,6 +268,8 @@ class Database:
     def unregister_chat(self, chat_id: int):
         self.conn.execute("DELETE FROM chats WHERE chat_id=?", (chat_id,))
         self.conn.execute("DELETE FROM tasks WHERE chat_id=?", (chat_id,))
+        self.conn.execute("DELETE FROM event_tasks WHERE chat_id=?", (chat_id,))
+        self.conn.execute("DELETE FROM daily_todos WHERE chat_id=?", (chat_id,))
         self.conn.commit()
 
     def get_all_chats(self) -> list:
