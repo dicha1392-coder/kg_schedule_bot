@@ -2,6 +2,7 @@ import logging
 import asyncio
 import json
 import os
+import html
 from datetime import datetime, date, timedelta
 from typing import Optional
 
@@ -102,6 +103,9 @@ def escape_md(text: str) -> str:
     import re
     special = r'\_*[]()~`>#+-=|{}.!'
     return re.sub(r'([' + re.escape(special) + r'])', r'\\\1', str(text))
+
+def escape_html(text: str) -> str:
+    return html.escape(str(text), quote=False)
 
 # ─── Постоянная клавиатура (ReplyKeyboard) ────────────────────────────────────
 
@@ -259,31 +263,121 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _show_instruction(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    
     text = (
-        "📖 <b>ПОДРОБНАЯ ИНСТРУКЦИЯ ПО НАСТРОЙКЕ БОТА</b>\n\n"
-        "<b>Шаг 1: Добавление в группу</b>\n"
-        "1. Добавьте бота в вашу группу/чат Telegram.\n"
-        "2. Выдайте ему права администратора (он должен иметь права писать сообщения).\n"
-        "3. Прямо в группе напишите команду: <code>/setchat</code>\n"
-        "<i>(Бот ответит, что группа успешно подключена, и вы станете её администратором в боте).</i>\n\n"
-        "<b>Шаг 2 (Опционально): Настройка Тем (Топиков)</b>\n"
-        "Если ваша группа разделена на Темы (Forums), вы можете сделать так, чтобы бот писал разные уведомления в разные темы:\n"
-        "1. Зайдите в тему, куда бот должен присылать <b>Огненную Экспедицию</b> и напишите команду: <code>/set_oe_topic</code>\n"
-        "2. Зайдите в тему для <b>Разовых событий</b> и напишите команду: <code>/set_event_topic</code>\n\n"
-        "<b>Шаг 3: Настройка заданий (здесь, в личных сообщениях)</b>\n"
-        "1. Нажмите <b>«🔄 Выбрать группу»</b> и выберите вашу группу.\n"
-        "2. Нажмите <b>«🛡 Настроить Огненную Экспедицию (ОЭ)»</b> и введите дату начала (понедельник). Бот сам распишет 21 день.\n"
-        "3. Или нажимайте <b>«🔥 Добавить разовое событие»</b>, чтобы поставить разовые эвенты.\n\n"
-        "💡 <b>Как работают уведомления:</b>\n"
-        "За 30, 15 и 5 минут до того, как нужно <b>поставить задание в игре</b>, бот пришлет вам (администраторам) сообщение сюда, в личку. Вы нажимаете «Я поставил(а)», и бот сам красиво оповещает всех игроков в группе!"
+        "📖 <b>Инструкция</b>\n\n"
+        "Выберите раздел — откроется короткая, понятная памятка.\n"
+        "Если вы новый администратор, начните с «Подключить бота к группе»."
     )
-    kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
+    kb = [
+        [InlineKeyboardButton("1) Подключить бота к группе", callback_data="instr|connect")],
+        [InlineKeyboardButton("2) Выбрать группу в личке", callback_data="instr|choose_group")],
+        [InlineKeyboardButton("3) Топики/Темы (Forums)", callback_data="instr|topics")],
+        [InlineKeyboardButton("Регулярные задания", callback_data="instr|cyclic")],
+        [InlineKeyboardButton("Разовые события", callback_data="instr|event")],
+        [InlineKeyboardButton("ОЭ (настройка/пауза)", callback_data="instr|oe")],
+        [InlineKeyboardButton("План на день", callback_data="instr|plan")],
+        [InlineKeyboardButton("Быстрые AI-команды", callback_data="instr|ai")],
+        [InlineKeyboardButton("Не приходят уведомления (частые причины)", callback_data="instr|notify_issues")],
+        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")],
+    ]
     markup = InlineKeyboardMarkup(kb)
     if q:
         await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     else:
         await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+async def instruction_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    section = (q.data or "").split("|", 1)[1] if "|" in (q.data or "") else ""
+
+    sections = {
+        "connect": (
+            "1) <b>Подключить бота к группе</b>\n\n"
+            "1. Добавьте бота в группу.\n"
+            "2. Выдайте боту права <b>Администратора</b>.\n"
+            "3. В группе напишите команду: <code>/setchat</code>\n\n"
+            "<b>Важно</b>: каждому администратору нужно открыть личку бота и нажать <code>/start</code>, иначе бот не сможет писать ему напоминания."
+        ),
+        "choose_group": (
+            "2) <b>Выбрать группу в личке</b>\n\n"
+            "Бот может обслуживать несколько групп. В личке:\n"
+            "1. Нажмите <b>«🔄 Выбрать группу»</b>\n"
+            "2. Выберите нужный чат\n\n"
+            "После этого все задачи, которые вы создаёте в личке, будут относиться к выбранной группе."
+        ),
+        "topics": (
+            "3) <b>Топики / Темы (Forums)</b>\n\n"
+            "Если группа с темами:\n"
+            "- Зайдите в тему для ОЭ/регулярных → напишите <code>/set_oe_topic</code>\n"
+            "- Зайдите в тему для разовых событий → напишите <code>/set_event_topic</code>\n\n"
+            "Так бот будет публиковать разные уведомления в разные темы."
+        ),
+        "cyclic": (
+            "<b>Регулярные задания</b>\n\n"
+            "В личке:\n"
+            "1. Нажмите <b>«⚔️ Добавить регулярное задание»</b>\n"
+            "2. Выберите день недели\n"
+            "3. Укажите название\n"
+            "4. Укажите время начала и окончания\n\n"
+            "Уведомления админам приходят заранее, чтобы вы успели поставить следующее задание в игре."
+        ),
+        "event": (
+            "<b>Разовые события</b>\n\n"
+            "В личке:\n"
+            "1. Нажмите <b>«🔥 Добавить разовое событие»</b>\n"
+            "2. Укажите название\n"
+            "3. Укажите дату/время\n"
+            "4. Выберите, за сколько минут напоминать админам\n"
+            "5. Выберите, когда анонсировать игрокам\n\n"
+            "Если событие отменилось — откройте <b>«📋 Задания»</b> и удалите его."
+        ),
+        "oe": (
+            "<b>Огненная Экспедиция (ОЭ)</b>\n\n"
+            "Настройка (в личке):\n"
+            "1. Нажмите <b>«🛡 Настроить ОЭ»</b>\n"
+            "2. Введите дату старта (понедельник)\n"
+            "3. Настройте таймзону и последовательности\n\n"
+            "Управление:\n"
+            "- <b>«⚙️ Управление ОЭ»</b> → пауза/возобновление/удаление задания на сегодня."
+        ),
+        "plan": (
+            "<b>План на день</b>\n\n"
+            "В личке:\n"
+            "1. Нажмите <b>«📅 План на день»</b>\n"
+            "2. Напишите текст плана (или надиктуйте голосом)\n"
+            "3. Выберите: отправить сейчас или запланировать\n\n"
+            "Если ошиблись — в этом же меню можно удалить или отредактировать план."
+        ),
+        "ai": (
+            "<b>Быстрые AI-команды</b>\n\n"
+            "Нажмите <b>«⚡ Быстрая задача»</b> и напишите/надиктуйте команду.\n"
+            "Бот сначала покажет <b>черновик</b>, а сохранит только после подтверждения.\n\n"
+            "Примеры:\n"
+            "<code>Поставь Башни завтра в 15:00</code>\n"
+            "<code>Добавь Золото каждую среду с 20:00 до 22:30</code>\n"
+            "<code>План на день: Титаны, Стражи, Башни</code>"
+        ),
+        "notify_issues": (
+            "<b>Не приходят уведомления</b> (частые причины)\n\n"
+            "1) Админ не запускал личку бота\n"
+            "- Каждый админ должен нажать <code>/start</code> в личке, иначе бот не может писать первым.\n\n"
+            "2) Не выбрана активная группа в личке\n"
+            "- Нажмите <b>«🔄 Выбрать группу»</b> и выберите чат.\n\n"
+            "3) Бот не админ/нет прав\n"
+            "- В группе у бота должны быть права администратора, включая возможность писать сообщения.\n\n"
+            "4) Топики\n"
+            "- Если используете темы, проверьте что <code>/set_oe_topic</code> и <code>/set_event_topic</code> установлены в нужных темах."
+        ),
+    }
+
+    text = sections.get(section, "Раздел не найден.")
+    kb = [
+        [InlineKeyboardButton("⬅️ В инструкцию", callback_data="menu|instruction")],
+        [InlineKeyboardButton("🏠 В меню", callback_data="menu|back")],
+    ]
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 async def setgroup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -411,7 +505,7 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
         task_id = conf['task_id']
         t = db.get_event_task_by_id(task_id)
         if t:
-            db.delete_event_task(task_id)
+            db.delete_event_task(task_id, actor_user_id=admin_user.id, actor_name=admin_name)
             await q.edit_message_text(
                 f"✅ Разовое событие <b>{t['name']}</b> завершено и удалено из расписания.",
                 parse_mode=ParseMode.HTML
@@ -423,6 +517,10 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
 # ─── Расписание (Просмотр) ────────────────────────────────────────────────────
 
 async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Менеджер заданий (админский). Входная точка: показывает выбор типа.
+    Дальше всё работает через callback `taskmng|...`.
+    """
     chat_id = db.get_admin_active_chat(update.effective_user.id)
     if not chat_id:
         msg = "⚠️ Сначала выберите группу в меню: «🔄 Выбрать группу»."
@@ -431,34 +529,367 @@ async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await update.message.reply_text(msg)
         return
-    
-    cyclic = db.get_all_cyclic_tasks(chat_id)
-    events = db.get_all_event_tasks(chat_id)
-    
-    text = "📄 <b>Список всех заданий</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-    
-    if cyclic:
-        text += "🔄 <b>Регулярные:</b>\n"
-        for t in cyclic:
-            text += f" • <code>[ID:{t['id']}]</code> {DAY_NAMES_SHORT[t['day_of_week']]} {t['start_time']}-{t['end_time']} : {t['name']}\n"
-        text += "\n"
-        
-    if events:
-        text += "🔥 <b>Разовые события:</b>\n"
-        for t in events:
-            text += f" • <code>[ID:{t['id']}]</code> {t['event_date']} {t['event_time']} : {t['name']}\n"
-            
-    if not cyclic and not events:
-        text += "📭 Обычных регулярных и разовых заданий нет.\n\n"
-        
-    text += "🛡 <b>Огненная Экспедиция (ОЭ):</b>\nЧтобы посмотреть расписание ОЭ на сегодня или управлять им, вернитесь в главное меню и нажмите <b>«⚙️ Управление ОЭ»</b>."
-        
-    kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
+    await _taskmng_show_home(update, context)
+
+
+TASKMNG_PAGE_SIZE = 10
+
+
+async def _taskmng_show_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        await send_admin_menu(update, context)
+        return
+
+    cyclic_count = len(db.get_all_cyclic_tasks(chat_id))
+    event_count = len(db.get_all_event_tasks(chat_id))
+    todo_count = len(db.get_upcoming_todos(chat_id))
+
+    tz = get_chat_tz(chat_id)
+    today_str = datetime.now(tz).strftime("%d.%m.%Y")
+    oe_today_count = len(db.get_oe_tasks_for_date(chat_id, today_str))
+
+    text = (
+        "📋 <b>Менеджер заданий</b>\n\n"
+        "Выберите раздел:\n\n"
+        f"🔄 Регулярные: <b>{cyclic_count}</b>\n"
+        f"🔥 Разовые события: <b>{event_count}</b>\n"
+        f"🛡 ОЭ (сегодня): <b>{oe_today_count}</b>\n"
+        f"📅 Планы на день: <b>{todo_count}</b>\n"
+    )
+
+    kb = [
+        [InlineKeyboardButton("🔄 Регулярные", callback_data="taskmng|list|cyclic|0")],
+        [InlineKeyboardButton("🔥 Разовые события", callback_data="taskmng|list|event|0")],
+        [InlineKeyboardButton("🛡 ОЭ (сегодня)", callback_data="taskmng|list|oe_today|0")],
+        [InlineKeyboardButton("📅 Планы на день", callback_data="taskmng|list|todo|0")],
+        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")],
+    ]
     markup = InlineKeyboardMarkup(kb)
-    if update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    if q:
+        await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     else:
         await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+def _taskmng_format_item(task_type: str, item: dict) -> str:
+    if task_type == "cyclic":
+        day = item.get("day_of_week", 0)
+        day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
+        return f"🔄 <b>{escape_html(day_name)}</b> <code>{escape_html(item['start_time'])}-{escape_html(item['end_time'])}</code> — {escape_html(item['name'])}"
+    if task_type == "event":
+        return f"🔥 <b>{escape_html(item['event_date'])}</b> <code>{escape_html(item['event_time'])}</code> — {escape_html(item['name'])}"
+    if task_type == "todo":
+        return f"📅 <b>{escape_html(item['date'])}</b> <code>{escape_html(item['publish_time'])}</code>\n{escape_html(item['content'][:120])}"
+    if task_type == "oe_today":
+        status_ico = "✅" if item.get("status") == "completed" else "▶️"
+        return f"{status_ico} <code>{escape_html(item['start_time'])}</code> — {escape_html(item['name'])}"
+    return escape_html(str(item))
+
+
+async def task_manager_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    parts = (q.data or "").split("|")
+    # taskmng|action|...
+    action = parts[1] if len(parts) > 1 else ""
+    user_id = q.from_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        await send_admin_menu(update, context)
+        return
+
+    if action == "home":
+        await _taskmng_show_home(update, context)
+        return
+
+    if action == "list":
+        task_type = parts[2] if len(parts) > 2 else "cyclic"
+        try:
+            page = int(parts[3]) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
+        await _taskmng_show_list(update, context, task_type, page)
+        return
+
+    if action == "del":
+        task_type = parts[2]
+        entity_id = int(parts[3])
+        await _taskmng_show_delete_confirm(update, context, task_type, entity_id)
+        return
+
+    if action == "del_confirm":
+        task_type = parts[2]
+        entity_id = int(parts[3])
+        await _taskmng_delete_entity(update, context, task_type, entity_id)
+        return
+
+    if action == "edit":
+        task_type = parts[2]
+        entity_id = int(parts[3])
+        await _taskmng_show_edit_menu(update, context, task_type, entity_id)
+        return
+
+    if action == "edit_field":
+        task_type = parts[2]
+        entity_id = int(parts[3])
+        field = parts[4] if len(parts) > 4 else ""
+        await _taskmng_begin_edit_field(update, context, task_type, entity_id, field)
+        return
+
+    if action == "edit_inline":
+        task_type = parts[2]
+        entity_id = int(parts[3])
+        await _taskmng_begin_edit_inline(update, context, task_type, entity_id)
+        return
+
+    if action == "cancel_edit":
+        context.user_data.pop("taskmng_edit", None)
+        await _taskmng_show_home(update, context)
+        return
+
+    await _taskmng_show_home(update, context)
+
+
+async def _taskmng_show_list(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, page: int):
+    q = update.callback_query
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        await send_admin_menu(update, context)
+        return
+
+    tz = get_chat_tz(chat_id)
+    today_str = datetime.now(tz).strftime("%d.%m.%Y")
+
+    if task_type == "cyclic":
+        items = db.get_all_cyclic_tasks(chat_id)
+        title = "🔄 <b>Регулярные задания</b>"
+    elif task_type == "event":
+        items = db.get_all_event_tasks(chat_id)
+        title = "🔥 <b>Разовые события</b>"
+    elif task_type == "todo":
+        items = db.get_upcoming_todos(chat_id)
+        title = "📅 <b>Планы на день</b>"
+    elif task_type == "oe_today":
+        items = db.get_oe_tasks_for_date(chat_id, today_str)
+        title = f"🛡 <b>ОЭ на сегодня</b> ({today_str})"
+    else:
+        items = []
+        title = "📋 <b>Задания</b>"
+
+    total = len(items)
+    page = max(0, page)
+    start = page * TASKMNG_PAGE_SIZE
+    end = start + TASKMNG_PAGE_SIZE
+    page_items = items[start:end]
+
+    text = f"{title}\n\n"
+    if not page_items:
+        text += "Пусто.\n"
+    else:
+        text += f"Показано: <b>{start + 1}</b>–<b>{min(end, total)}</b> из <b>{total}</b>\n\n"
+        for it in page_items:
+            text += f"<code>[ID:{it['id']}]</code> {_taskmng_format_item(task_type, it)}\n\n"
+
+    kb = []
+    for it in page_items:
+        row = [
+            InlineKeyboardButton("✏️", callback_data=f"taskmng|edit|{task_type}|{it['id']}"),
+            InlineKeyboardButton("🗑", callback_data=f"taskmng|del|{task_type}|{it['id']}"),
+        ]
+        kb.append(row)
+
+    nav = []
+    if start > 0:
+        nav.append(InlineKeyboardButton("⬅️", callback_data=f"taskmng|list|{task_type}|{page-1}"))
+    if end < total:
+        nav.append(InlineKeyboardButton("➡️", callback_data=f"taskmng|list|{task_type}|{page+1}"))
+    if nav:
+        kb.append(nav)
+
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data="taskmng|home")])
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+async def _taskmng_show_delete_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, entity_id: int):
+    q = update.callback_query
+    item = _taskmng_get_entity(task_type, entity_id)
+    if not item:
+        await q.edit_message_text("❌ Не найдено (возможно уже удалено).", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="taskmng|home")]]))
+        return
+
+    text = (
+        "🗑 <b>Удалить?</b>\n\n"
+        f"<code>ID:{entity_id}</code>\n{_taskmng_format_item(task_type, item)}\n\n"
+        "<i>Это действие нельзя отменить.</i>"
+    )
+    kb = [
+        [InlineKeyboardButton("✅ Да, удалить", callback_data=f"taskmng|del_confirm|{task_type}|{entity_id}")],
+        [InlineKeyboardButton("❌ Отмена", callback_data=f"taskmng|edit|{task_type}|{entity_id}")],
+    ]
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+def _taskmng_get_entity(task_type: str, entity_id: int) -> Optional[dict]:
+    if task_type == "cyclic":
+        return db.get_cyclic_task_by_id(entity_id)
+    if task_type == "event":
+        return db.get_event_task_by_id(entity_id)
+    if task_type == "todo":
+        return db.get_todo_by_id(entity_id)
+    if task_type == "oe_today":
+        return db.get_oe_task_by_id(entity_id)
+    return None
+
+
+async def _taskmng_delete_entity(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, entity_id: int):
+    q = update.callback_query
+    item = _taskmng_get_entity(task_type, entity_id)
+    if not item:
+        await q.edit_message_text("❌ Не найдено (возможно уже удалено).", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="taskmng|home")]]))
+        return
+
+    # Удаление
+    actor_id = q.from_user.id
+    actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
+    if task_type == "cyclic":
+        db.delete_cyclic_task(entity_id, actor_user_id=actor_id, actor_name=actor_name)
+    elif task_type == "event":
+        db.delete_event_task(entity_id, actor_user_id=actor_id, actor_name=actor_name)
+    elif task_type == "todo":
+        db.delete_todo(entity_id, actor_user_id=actor_id, actor_name=actor_name)
+    elif task_type == "oe_today":
+        db.delete_oe_task(entity_id, actor_user_id=actor_id, actor_name=actor_name)
+    else:
+        await _taskmng_show_home(update, context)
+        return
+
+    await q.edit_message_text(
+        "✅ Удалено.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В менеджер", callback_data="taskmng|home")]]),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def _taskmng_show_edit_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, entity_id: int):
+    q = update.callback_query
+    item = _taskmng_get_entity(task_type, entity_id)
+    if not item:
+        await q.edit_message_text("❌ Не найдено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="taskmng|home")]]))
+        return
+
+    text = f"✏️ <b>Редактирование</b>\n\n<code>ID:{entity_id}</code>\n{_taskmng_format_item(task_type, item)}\n\nВыберите, что изменить:"
+
+    kb = []
+    if task_type == "cyclic":
+        kb += [
+            [InlineKeyboardButton("Название", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|name")],
+            [InlineKeyboardButton("День недели", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|day_of_week")],
+            [InlineKeyboardButton("Время начала", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|start_time")],
+            [InlineKeyboardButton("Время конца", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|end_time")],
+        ]
+    elif task_type == "event":
+        kb += [
+            [InlineKeyboardButton("Название", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|name")],
+            [InlineKeyboardButton("Дата", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|event_date")],
+            [InlineKeyboardButton("Время", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|event_time")],
+            [InlineKeyboardButton("Уведомления админам", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|admin_notify_minutes")],
+            [InlineKeyboardButton("Уведомления игрокам", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|player_notify_minutes")],
+        ]
+    elif task_type == "todo":
+        kb += [
+            [InlineKeyboardButton("Время публикации", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|publish_time")],
+            [InlineKeyboardButton("Текст", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|content")],
+        ]
+    elif task_type == "oe_today":
+        kb += [
+            [InlineKeyboardButton("Тип/название", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|name")],
+            [InlineKeyboardButton("Время начала", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|start_time")],
+            [InlineKeyboardButton("Время конца", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|end_time")],
+            [InlineKeyboardButton("Дата", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|task_date")],
+            [InlineKeyboardButton("Статус (pending/completed/skipped)", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|status")],
+        ]
+
+    kb.append([InlineKeyboardButton("🧾 Редактировать текстом", callback_data=f"taskmng|edit_inline|{task_type}|{entity_id}")])
+    kb.append([InlineKeyboardButton("🗑 Удалить", callback_data=f"taskmng|del|{task_type}|{entity_id}")])
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data=f"taskmng|list|{task_type}|0")])
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+async def _taskmng_begin_edit_field(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, entity_id: int, field: str):
+    q = update.callback_query
+    item = _taskmng_get_entity(task_type, entity_id)
+    if not item:
+        await q.edit_message_text("❌ Не найдено.")
+        return
+
+    context.user_data["taskmng_edit"] = {
+        "mode": "field",
+        "task_type": task_type,
+        "entity_id": entity_id,
+        "field": field,
+    }
+
+    current = item.get(field, "")
+    hints = {
+        "day_of_week": "Введите число 0–6 (0=Пн … 6=Вс).",
+        "start_time": "Введите время в формате ЧЧ:ММ (например 19:00).",
+        "end_time": "Введите время в формате ЧЧ:ММ (например 21:30).",
+        "event_date": "Введите дату в формате ДД.ММ.ГГГГ (например 25.04.2026).",
+        "event_time": "Введите время в формате ЧЧ:ММ.",
+        "publish_time": "Введите время в формате ЧЧ:ММ.",
+        "admin_notify_minutes": "Введите минуты через запятую, например 30,15,5 (или 0).",
+        "player_notify_minutes": "Введите минуты через запятую, например 0 (или 10,5).",
+        "status": "Введите pending / completed / skipped.",
+        "task_date": "Введите дату в формате ДД.ММ.ГГГГ.",
+        "name": "Введите новое название.",
+        "content": "Отправьте новый текст (можно большой).",
+    }
+    prompt = (
+        f"✏️ <b>Редактирование</b>\n\n"
+        f"<code>ID:{entity_id}</code>\n"
+        f"Поле: <b>{escape_html(field)}</b>\n"
+        f"Текущее значение:\n<code>{escape_html(current)}</code>\n\n"
+        f"{hints.get(field, 'Отправьте новое значение.')}"
+    )
+    kb = [[InlineKeyboardButton("❌ Отмена", callback_data=f"taskmng|edit|{task_type}|{entity_id}")]]
+    await q.edit_message_text(prompt, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+async def _taskmng_begin_edit_inline(update: Update, context: ContextTypes.DEFAULT_TYPE, task_type: str, entity_id: int):
+    q = update.callback_query
+    item = _taskmng_get_entity(task_type, entity_id)
+    if not item:
+        await q.edit_message_text("❌ Не найдено.")
+        return
+
+    context.user_data["taskmng_edit"] = {
+        "mode": "inline",
+        "task_type": task_type,
+        "entity_id": entity_id,
+    }
+
+    template = ""
+    if task_type == "cyclic":
+        template = f"cyclic|{item['id']}|{item['day_of_week']}|{item['start_time']}|{item['end_time']}|{item['name']}"
+    elif task_type == "event":
+        template = f"event|{item['id']}|{item['event_date']}|{item['event_time']}|{item.get('admin_notify_minutes','30,15,5')}|{item.get('player_notify_minutes','0')}|{item['name']}"
+    elif task_type == "todo":
+        template = f"todo|{item['id']}|{item['date']}|{item['publish_time']}|{item['content']}"
+    elif task_type == "oe_today":
+        template = f"oe|{item['id']}|{item['task_date']}|{item['start_time']}|{item['end_time']}|{item.get('status','pending')}|{item['name']}"
+
+    text = (
+        "🧾 <b>Редактирование текстом</b>\n\n"
+        "Скопируйте строку ниже, исправьте нужные поля и отправьте мне в чат.\n"
+        "Поля разделяются символом <code>|</code>.\n\n"
+        f"<code>{escape_html(template)}</code>"
+    )
+    kb = [[InlineKeyboardButton("❌ Отмена", callback_data=f"taskmng|edit|{task_type}|{entity_id}")]]
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 # Базовые команды группы
 async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -603,9 +1034,12 @@ async def ev_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_player_notif'] = q.data
     
     ud = context.user_data
+    actor_id = q.from_user.id
+    actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
     db.add_event_task(
         ud['ev_chat_id'], ud['ev_name'], ud['ev_date_str'], ud['ev_time_str'],
-        ud['ev_admin_notif'], ud['ev_player_notif']
+        ud['ev_admin_notif'], ud['ev_player_notif'],
+        actor_user_id=actor_id, actor_name=actor_name
     )
     
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
@@ -667,7 +1101,17 @@ async def cyc_start_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cyc_end_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ud = context.user_data
-    db.add_cyclic_task(ud['cyc_chat_id'], ud['cyc_day'], ud['cyc_name'], ud['cyc_start'], update.message.text.strip())
+    actor_id = update.effective_user.id
+    actor_name = update.effective_user.full_name or update.effective_user.username or f"ID:{actor_id}"
+    db.add_cyclic_task(
+        ud['cyc_chat_id'],
+        ud['cyc_day'],
+        ud['cyc_name'],
+        ud['cyc_start'],
+        update.message.text.strip(),
+        actor_user_id=actor_id,
+        actor_name=actor_name,
+    )
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
     await update.message.reply_text("✅ Регулярное задание сохранено!", reply_markup=InlineKeyboardMarkup(kb))
     return ConversationHandler.END
@@ -735,8 +1179,7 @@ async def oe_setup_tz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text.lower() != 'ок':
         # Простая проверка на валидность tz (опционально можно добавить pytz)
-        db.conn.execute("UPDATE chats SET timezone = ? WHERE chat_id = ?", (text, context.user_data['oe_chat_id']))
-        db.conn.commit()
+        db.update_chat_timezone(context.user_data['oe_chat_id'], text)
         
     await update.message.reply_text(
         "Шаг 3: Введите <b>время начала первого задания</b> для ПЕРВЫХ 6 ДНЕЙ (Пн-Сб) в формате <code>ЧЧ:ММ</code> (например <code>08:00</code>):",
@@ -954,7 +1397,7 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             
         # На самом деле, нужно заменить ПЕРВУЮ невыполненную задачу на выбранную, и пересчитать время для всех.
         first_task = pending_tasks[0]
-        db.conn.execute("UPDATE oe_tasks SET name = ? WHERE id = ?", (task_name, first_task['id']))
+        db.update_oe_task(first_task['id'], name=task_name)
         pending_tasks[0]['name'] = task_name
         
         for t in pending_tasks:
@@ -1102,7 +1545,9 @@ async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         today = datetime.now(tz).strftime("%d.%m.%Y")
         plan_text_final = plan_text.replace("{date}", today)
 
-        db.add_todo(chat_id, today, publish_time, plan_text_final)
+        actor_id = q.from_user.id
+        actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
+        db.add_todo(chat_id, today, publish_time, plan_text_final, actor_user_id=actor_id, actor_name=actor_name)
         context.user_data.pop('pending_plan_text', None)
         context.user_data.pop('plan_state', None)
 
@@ -1179,12 +1624,24 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update, context):
         return
 
-    state = context.user_data.get('plan_state')
     text = (update.message.text or "").strip()
 
     if text in REPLY_KB_TEXT_SET:
         return
 
+    # ── Менеджер заданий: редактирование (ожидаем ввод значения) ──────────────
+    edit_state = context.user_data.get("taskmng_edit")
+    if edit_state:
+        try:
+            await _taskmng_handle_text_edit(update, context, text, edit_state)
+        except Exception as e:
+            await update.message.reply_text(
+                f"⚠️ Не удалось применить изменения: {e}\n\nПопробуйте ещё раз или нажмите «Отмена».",
+                parse_mode=ParseMode.HTML,
+            )
+        return
+
+    state = context.user_data.get('plan_state')
     if state == 'waiting_text':
         await _process_plan_text(update, context, text)
         return
@@ -1202,6 +1659,198 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _handle_intent(update, context, intent_data, text, thinking_msg, chat_id)
     except Exception as e:
         await thinking_msg.edit_text(f"⚠️ Ошибка AI: {e}")
+
+
+async def _taskmng_handle_text_edit(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, edit_state: dict):
+    """
+    Обработка текстового ввода для менеджера заданий.
+    edit_state:
+      - mode=field: task_type, entity_id, field
+      - mode=inline: task_type, entity_id
+    """
+    mode = edit_state.get("mode")
+    task_type = edit_state.get("task_type")
+    entity_id = int(edit_state.get("entity_id"))
+
+    def _parse_time(val: str) -> str:
+        val = val.strip()
+        dt = datetime.strptime(val, "%H:%M")
+        return dt.strftime("%H:%M")
+
+    def _parse_date(val: str) -> str:
+        val = val.strip()
+        dt = datetime.strptime(val, "%d.%m.%Y")
+        return dt.strftime("%d.%m.%Y")
+
+    def _parse_day(val: str) -> int:
+        v = int(val.strip())
+        if v < 0 or v > 6:
+            raise ValueError("день недели должен быть 0..6")
+        return v
+
+    def _parse_minutes_csv(val: str) -> str:
+        val = val.strip()
+        if val == "":
+            raise ValueError("пусто")
+        parts = [p.strip() for p in val.split(",") if p.strip() != ""]
+        nums = []
+        for p in parts:
+            n = int(p)
+            if n < 0 or n > 1440:
+                raise ValueError("минуты должны быть 0..1440")
+            nums.append(str(n))
+        return ",".join(nums) if nums else "0"
+
+    if mode == "field":
+        field = edit_state.get("field")
+        updates = {}
+        actor_id = update.effective_user.id
+        actor_name = update.effective_user.full_name or update.effective_user.username or f"ID:{actor_id}"
+
+        if task_type == "cyclic":
+            if field == "day_of_week":
+                updates[field] = _parse_day(text)
+            elif field in ("start_time", "end_time"):
+                updates[field] = _parse_time(text)
+            elif field == "name":
+                updates[field] = text.strip()
+            else:
+                raise ValueError("неподдерживаемое поле")
+            db.update_cyclic_task(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
+
+        elif task_type == "event":
+            if field == "event_date":
+                updates[field] = _parse_date(text)
+            elif field == "event_time":
+                updates[field] = _parse_time(text)
+            elif field == "name":
+                updates[field] = text.strip()
+            elif field == "admin_notify_minutes":
+                updates[field] = _parse_minutes_csv(text)
+            elif field == "player_notify_minutes":
+                updates[field] = _parse_minutes_csv(text)
+            else:
+                raise ValueError("неподдерживаемое поле")
+            db.update_event_task(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
+
+        elif task_type == "todo":
+            if field == "publish_time":
+                updates[field] = _parse_time(text)
+            elif field == "content":
+                updates[field] = text
+            else:
+                raise ValueError("неподдерживаемое поле")
+            db.update_todo(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
+
+        elif task_type == "oe_today":
+            if field == "task_date":
+                updates[field] = _parse_date(text)
+            elif field in ("start_time", "end_time"):
+                updates[field] = _parse_time(text)
+            elif field == "name":
+                updates[field] = text.strip()
+            elif field == "status":
+                val = text.strip().lower()
+                if val not in ("pending", "completed", "skipped"):
+                    raise ValueError("статус: pending/completed/skipped")
+                updates[field] = val
+            else:
+                raise ValueError("неподдерживаемое поле")
+            db.update_oe_task(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
+
+        else:
+            raise ValueError("неизвестный тип")
+
+        # Сбрасываем состояние и возвращаемся к меню редактирования
+        context.user_data.pop("taskmng_edit", None)
+        await update.message.reply_text(
+            "✅ Изменения сохранены.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад к редактированию", callback_data=f"taskmng|edit|{task_type}|{entity_id}")]]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if mode == "inline":
+        actor_id = update.effective_user.id
+        actor_name = update.effective_user.full_name or update.effective_user.username or f"ID:{actor_id}"
+        # Ожидаем строку с |
+        raw = text.strip()
+        parts = [p.strip() for p in raw.split("|")]
+        if len(parts) < 3:
+            raise ValueError("строка слишком короткая")
+
+        kind = parts[0]
+        try:
+            parsed_id = int(parts[1])
+        except Exception:
+            raise ValueError("неверный ID")
+        if parsed_id != entity_id:
+            raise ValueError("ID не совпадает с выбранным элементом")
+
+        if task_type == "cyclic" and kind == "cyclic":
+            if len(parts) < 6:
+                raise ValueError("ожидаю: cyclic|id|day|start|end|name")
+            db.update_cyclic_task(
+                entity_id,
+                actor_user_id=actor_id,
+                actor_name=actor_name,
+                day_of_week=_parse_day(parts[2]),
+                start_time=_parse_time(parts[3]),
+                end_time=_parse_time(parts[4]),
+                name="|".join(parts[5:]).strip(),
+            )
+        elif task_type == "event" and kind == "event":
+            if len(parts) < 7:
+                raise ValueError("ожидаю: event|id|date|time|admin_notify|player_notify|name")
+            db.update_event_task(
+                entity_id,
+                actor_user_id=actor_id,
+                actor_name=actor_name,
+                event_date=_parse_date(parts[2]),
+                event_time=_parse_time(parts[3]),
+                admin_notify_minutes=_parse_minutes_csv(parts[4]),
+                player_notify_minutes=_parse_minutes_csv(parts[5]),
+                name="|".join(parts[6:]).strip(),
+            )
+        elif task_type == "todo" and kind == "todo":
+            if len(parts) < 5:
+                raise ValueError("ожидаю: todo|id|date|publish_time|content")
+            db.update_todo(
+                entity_id,
+                actor_user_id=actor_id,
+                actor_name=actor_name,
+                date=_parse_date(parts[2]),
+                publish_time=_parse_time(parts[3]),
+                content="|".join(parts[4:]),
+            )
+        elif task_type == "oe_today" and kind in ("oe", "oe_today"):
+            if len(parts) < 7:
+                raise ValueError("ожидаю: oe|id|date|start|end|status|name")
+            status = parts[5].strip().lower()
+            if status not in ("pending", "completed", "skipped"):
+                raise ValueError("статус: pending/completed/skipped")
+            db.update_oe_task(
+                entity_id,
+                actor_user_id=actor_id,
+                actor_name=actor_name,
+                task_date=_parse_date(parts[2]),
+                start_time=_parse_time(parts[3]),
+                end_time=_parse_time(parts[4]),
+                status=status,
+                name="|".join(parts[6:]).strip(),
+            )
+        else:
+            raise ValueError("тип строки не совпадает")
+
+        context.user_data.pop("taskmng_edit", None)
+        await update.message.reply_text(
+            "✅ Изменения сохранены.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад к редактированию", callback_data=f"taskmng|edit|{task_type}|{entity_id}")]]),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    raise ValueError("неизвестный режим редактирования")
 
 
 async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1371,6 +2020,8 @@ async def ai_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     intent = pending.get('intent')
     chat_id = pending.get('chat_id')
+    actor_id = q.from_user.id
+    actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
 
     if intent == 'add_event':
         name = pending.get('name', 'Неизвестное событие')
@@ -1378,7 +2029,7 @@ async def ai_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         time_str = pending.get('time', '12:00')
         notify_a = pending.get('notify_admins', '30,15,5')
         notify_p = pending.get('notify_players', '0')
-        db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p)
+        db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p, actor_user_id=actor_id, actor_name=actor_name)
         text = (
             f"✅ <b>Событие добавлено!</b>\n\n"
             f"🔥 <b>{name}</b>\n"
@@ -1395,7 +2046,7 @@ async def ai_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             day = 0
         start_t = pending.get('start_time', '12:00')
         end_t = pending.get('end_time', '14:30')
-        db.add_cyclic_task(chat_id, day, name, start_t, end_t)
+        db.add_cyclic_task(chat_id, day, name, start_t, end_t, actor_user_id=actor_id, actor_name=actor_name)
         day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
         text = (
             f"✅ <b>Регулярное задание добавлено!</b>\n\n"
@@ -1480,6 +2131,8 @@ def main():
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
     app.add_handler(CallbackQueryHandler(ai_confirm_callback, pattern=r"^ai_confirm\|"))
+    app.add_handler(CallbackQueryHandler(task_manager_callback, pattern=r"^taskmng\|"))
+    app.add_handler(CallbackQueryHandler(instruction_callback, pattern=r"^instr\|"))
     # Кнопки постоянной клавиатуры (обрабатываются до ConvHandler, чтобы не пропустить)
     _kb_texts = [BTN_MENU, BTN_CHOOSE_GROUP, BTN_PLAN, BTN_TASKS, BTN_SCHEDULE, BTN_QUICK, BTN_MANAGE_OE, BTN_INSTRUCTION]
     import re as _re

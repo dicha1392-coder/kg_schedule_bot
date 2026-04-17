@@ -70,6 +70,13 @@ BOT_TOKEN=токен_от_@BotFather
 SUPERADMIN_IDS=ваш_telegram_id
 NVIDIA_API_KEY=ключ_от_NVIDIA_Build  # для анализа команд
 GROQ_API_KEY=ключ_от_Groq_Console     # для распознавания голоса (Whisper)
+
+# Постоянное хранилище (рекомендуется для Railway, чтобы группы/задания не терялись):
+# Вариант 1 (лучший): PostgreSQL
+DATABASE_URL=postgresql://user:pass@host:5432/dbname
+#
+# Вариант 2 (локально/на VPS): SQLite по пути (если нужен другой путь)
+# DB_PATH=/data/schedule.db
 ```
 
 > 💡 **GROQ_API_KEY** — бесплатный и самый быстрый. Получить: https://console.groq.com/keys  
@@ -181,6 +188,7 @@ game_scheduler_bot/
 - **[python-telegram-bot 21.9](https://github.com/python-telegram-bot/python-telegram-bot)** — фреймворк для бота
 - **[NVIDIA NIM (Llama-3 & Whisper)](https://build.nvidia.com)** — AI для голоса и быстрых команд
 - **SQLite** — встроенная база данных
+- **PostgreSQL (Railway)** — рекомендуемый вариант для продакшена: задайте `DATABASE_URL`, чтобы обновления/перезапуски не сбивали подключённые группы и расписания
 - **pytz** — поддержка часовых поясов
 - **Railway** — деплой и хостинг
 
