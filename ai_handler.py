@@ -22,8 +22,9 @@ logger = logging.getLogger(__name__)
 NVIDIA_API_KEY  = os.getenv("NVIDIA_API_KEY", "")
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
-# Модель по умолчанию (бесплатно, хорошее качество)
-# Альтернативы: "meta/llama-3.1-70b-instruct", "mistralai/mistral-7b-instruct-v0.3"
+# Модель: быстрая и бесплатная
+# Быстрее: "meta/llama-3.1-8b-instruct"
+# Лучше качество: "meta/llama-3.3-70b-instruct"
 NVIDIA_MODEL = "meta/llama-3.1-8b-instruct"
 
 

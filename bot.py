@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import asyncio
 import json
 import os
@@ -6,7 +6,12 @@ from datetime import datetime, date, timedelta
 from typing import Optional
 
 import pytz
-from telegram import Update, Bot, ChatMember, InlineKeyboardButton, InlineKeyboardMarkup, Chat
+from telegram import (
+    Update, Bot, ChatMember,
+    InlineKeyboardButton, InlineKeyboardMarkup,
+    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
+    Chat
+)
 from telegram.constants import ParseMode, ChatMemberStatus
 from telegram.ext import (
     Application, CommandHandler, ContextTypes,
@@ -16,7 +21,7 @@ from telegram.ext import (
 from database import Database
 from config import BOT_TOKEN, TIMEZONE, SUPERADMIN_IDS
 
-# РљР»СЋС‡ NVIDIA NIM API (РґР»СЏ AI-С„СѓРЅРєС†РёР№)
+# Ключ NVIDIA NIM API (для AI-функций)
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -25,16 +30,16 @@ logger = logging.getLogger(__name__)
 db = Database()
 DEFAULT_TZ = pytz.timezone(TIMEZONE)
 
-DAY_NAMES_SHORT = ['РџРЅ', 'Р’С‚', 'РЎСЂ', 'Р§С‚', 'РџС‚', 'РЎР±', 'Р’СЃ']
-DAY_NAMES_FULL  = ['РџРѕРЅРµРґРµР»СЊРЅРёРє', 'Р’С‚РѕСЂРЅРёРє', 'РЎСЂРµРґР°', 'Р§РµС‚РІРµСЂРі', 'РџСЏС‚РЅРёС†Р°', 'РЎСѓР±Р±РѕС‚Р°', 'Р’РѕСЃРєСЂРµСЃРµРЅСЊРµ']
+DAY_NAMES_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+DAY_NAMES_FULL  = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
 
-# РЎРѕСЃС‚РѕСЏРЅРёСЏ РґР»СЏ СЂР°Р·РѕРІС‹С… СЃРѕР±С‹С‚РёР№
+# Состояния для разовых событий
 (EV_GROUP, EV_NAME, EV_DATE, EV_TIME, EV_ADMIN_NOTIFY, EV_PLAYER_NOTIFY, EV_CONFIRM) = range(10, 17)
 
-# РЎРѕСЃС‚РѕСЏРЅРёСЏ РґР»СЏ С†РёРєР»РёС‡РЅС‹С… СЃРѕР±С‹С‚РёР№
+# Состояния для цикличных событий
 (CYC_GROUP, CYC_DAY, CYC_NAME, CYC_START, CYC_END, CYC_CONFIRM) = range(20, 26)
 
-# в”Ђв”Ђв”Ђ РџСЂР°РІР° Рё РЈС‚РёР»РёС‚С‹ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Права и Утилиты ──────────────────────────────────────────────────────────
 
 def is_superadmin(user_id):
     return user_id in SUPERADMIN_IDS
@@ -84,15 +89,28 @@ def escape_md(text: str) -> str:
     special = r'\_*[]()~`>#+-=|{}.!'
     return re.sub(r'([' + re.escape(special) + r'])', r'\\\1', str(text))
 
-# в”Ђв”Ђв”Ђ Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Постоянная клавиатура (ReplyKeyboard) ────────────────────────────────────
+
+ADMIN_REPLY_KB = ReplyKeyboardMarkup(
+    [
+        [KeyboardButton("🎮 Меню"),        KeyboardButton("📅 План на день")],
+        [KeyboardButton("📋 Задания"),     KeyboardButton("📊 Расписание")],
+        [KeyboardButton("⚡ Быстрая задача")],
+    ],
+    resize_keyboard=True,
+    is_persistent=True,       # остаётся открытой всегда
+    input_field_placeholder="Напишите задачу или выберите действие…"
+)
+
+# ─── Главное меню ─────────────────────────────────────────────────────────────
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type in (Chat.GROUP, Chat.SUPERGROUP):
         await update.message.reply_text(
-            "рџЋ® <b>Р‘РѕС‚ СЂР°СЃРїРёСЃР°РЅРёСЏ Р·Р°РїСѓС‰РµРЅ!</b>\n\n"
-            "рџ“… /schedule вЂ” СЂР°СЃРїРёСЃР°РЅРёРµ РЅР° СЃРµРіРѕРґРЅСЏ\n"
-            "рџ“† /week вЂ” СЂР°СЃРїРёСЃР°РЅРёРµ РЅР° РЅРµРґРµР»СЋ\n",
+            "🎮 <b>Бот расписания запущен!</b>\n\n"
+            "📅 /schedule — расписание на сегодня\n"
+            "📆 /week — расписание на неделю\n",
             parse_mode=ParseMode.HTML
         )
         return
@@ -102,34 +120,64 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_admin_menu(update, context)
     else:
         await update.message.reply_text(
-            "рџ‘‹ РџСЂРёРІРµС‚! РЇ вЂ” Р±РѕС‚ СЂР°СЃРїРёСЃР°РЅРёСЏ. Р§С‚РѕР±С‹ РїРѕР»СѓС‡РёС‚СЊ РїСЂР°РІР° Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°, "
-            "РґРѕР±Р°РІСЊ РјРµРЅСЏ РІ РіСЂСѓРїРїСѓ, РґР°Р№ РїСЂР°РІР° Рё РЅР°РїРёС€Рё С‚Р°Рј <code>/setchat</code>.",
+            "👋 Привет! Я — бот расписания. Чтобы получить права администратора, "
+            "добавь меня в группу, дай права и напиши там <code>/setchat</code>.",
             parse_mode=ParseMode.HTML
         )
+
+async def handle_reply_kb_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обрабатывает нажатия кнопок постоянной клавиатуры."""
+    if update.effective_chat.type != Chat.PRIVATE:
+        return
+    if not await is_admin(update, context):
+        return
+    text = update.message.text
+
+    if text == "🎮 Меню":
+        await send_admin_menu(update, context)
+    elif text == "📅 План на день":
+        # Показываем раздел плана через callback-логику
+        context.user_data['plan_state'] = None
+        await daily_plan_menu(update, context)
+    elif text == "📋 Задания":
+        await _show_list_tasks(update, context)
+    elif text == "📊 Расписание":
+        await cmd_schedule(update, context)
+    elif text == "⚡ Быстрая задача":
+        await update.message.reply_text(
+            "⚡ <b>Быстрая задача</b>\n\n"
+            "Просто напишите или надиктуйте голосовое сообщение:\n\n"
+            '• <i>"Поставь Башни завтра в 15:00"</i>\n'
+            '• <i>"Добавь Золото каждую среду с 20:00 до 22:30"</i>\n'
+            '• <i>"План: 1. Титаны 2. Стражи 3. Башни"</i>',
+            parse_mode=ParseMode.HTML
+        )
+    # Если не кнопка клавиатуры — передаём в AI-обработчик
+
 
 async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     active_chat_id = db.get_admin_active_chat(uid)
-    active_label = "РќРµ РІС‹Р±СЂР°РЅР°"
+    active_label = "Не выбрана"
     if active_chat_id:
         c = db.get_chat(active_chat_id)
         if c: active_label = c['chat_title']
 
-    ai_badge = " рџ¤–" if NVIDIA_API_KEY else ""
+    ai_badge = " 🤖" if NVIDIA_API_KEY else ""
     kb = [
-        [InlineKeyboardButton("рџ”„ Р’С‹Р±СЂР°С‚СЊ РіСЂСѓРїРїСѓ", callback_data="menu|choose_group")],
-        [InlineKeyboardButton("вљ”пёЏ Р”РѕР±Р°РІРёС‚СЊ СЂРµРіСѓР»СЏСЂРЅРѕРµ Р·Р°РґР°РЅРёРµ", callback_data="start_add_cyclic")],
-        [InlineKeyboardButton("рџ”Ґ Р”РѕР±Р°РІРёС‚СЊ СЂР°Р·РѕРІРѕРµ СЃРѕР±С‹С‚РёРµ", callback_data="start_add_event")],
-        [InlineKeyboardButton("рџ›Ў РќР°СЃС‚СЂРѕРёС‚СЊ РћРіРЅРµРЅРЅСѓСЋ Р­РєСЃРїРµРґРёС†РёСЋ (РћР­)", callback_data="start_oe_setup")],
-        [InlineKeyboardButton("вљ™пёЏ РЈРїСЂР°РІР»РµРЅРёРµ РћР­ (Р Р°СЃРїРёСЃР°РЅРёРµ/РџР°СѓР·Р°)", callback_data="menu|oe_manage")],
-        [InlineKeyboardButton(f"рџ“… РџР»Р°РЅ РЅР° РґРµРЅСЊ{ai_badge}", callback_data="menu|daily_plan")],
-        [InlineKeyboardButton("рџ“‹ РЎРїРёСЃРѕРє РІСЃРµС… Р·Р°РґР°РЅРёР№", callback_data="menu|list_tasks")],
-        [InlineKeyboardButton("рџ“– РРЅСЃС‚СЂСѓРєС†РёСЏ РїРѕ РЅР°СЃС‚СЂРѕР№РєРµ", callback_data="menu|instruction")],
+        [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
+        [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
+        [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
+        [InlineKeyboardButton("🛡 Настроить Огненную Экспедицию (ОЭ)", callback_data="start_oe_setup")],
+        [InlineKeyboardButton("⚙️ Управление ОЭ (Расписание/Пауза)", callback_data="menu|oe_manage")],
+        [InlineKeyboardButton(f"📅 План на день{ai_badge}", callback_data="menu|daily_plan")],
+        [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
+        [InlineKeyboardButton("📖 Инструкция по настройке", callback_data="menu|instruction")],
     ]
     text = (
-        f"рџЋ® <b>Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°</b>\n\n"
-        f"рџ“Њ РўРµРєСѓС‰Р°СЏ РіСЂСѓРїРїР°: <b>{active_label}</b>\n\n"
-        f"Р’С‹Р±РµСЂРёС‚Рµ РґРµР№СЃС‚РІРёРµ:"
+        f"🎮 <b>Главное меню администратора</b>\n\n"
+        f"📌 Текущая группа: <b>{active_label}</b>\n\n"
+        f"Выберите действие:"
     )
     if update.callback_query:
         await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
@@ -145,9 +193,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_admin_menu(update, context)
     elif action == "choose_group":
         chats = await _get_manageable_chats(context.bot, q.from_user.id)
-        kb = [[InlineKeyboardButton(f"рџ“Њ {c['chat_title']}", callback_data=f"setgroup|{c['chat_id']}")] for c in chats]
-        kb.append([InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")])
-        await q.edit_message_text("рџ“Њ <b>Р’С‹Р±РµСЂРёС‚Рµ РіСЂСѓРїРїСѓ:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        kb = [[InlineKeyboardButton(f"📌 {c['chat_title']}", callback_data=f"setgroup|{c['chat_id']}")] for c in chats]
+        kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
+        await q.edit_message_text("📌 <b>Выберите группу:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
     elif action == "list_tasks":
         await _show_list_tasks(update, context)
     elif action == "oe_manage":
@@ -161,24 +209,24 @@ async def _show_instruction(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     
     text = (
-        "рџ“– <b>РџРћР”Р РћР‘РќРђРЇ РРќРЎРўР РЈРљР¦РРЇ РџРћ РќРђРЎРўР РћР™РљР• Р‘РћРўРђ</b>\n\n"
-        "<b>РЁР°Рі 1: Р”РѕР±Р°РІР»РµРЅРёРµ РІ РіСЂСѓРїРїСѓ</b>\n"
-        "1. Р”РѕР±Р°РІСЊС‚Рµ Р±РѕС‚Р° РІ РІР°С€Сѓ РіСЂСѓРїРїСѓ/С‡Р°С‚ Telegram.\n"
-        "2. Р’С‹РґР°Р№С‚Рµ РµРјСѓ РїСЂР°РІР° Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР° (РѕРЅ РґРѕР»Р¶РµРЅ РёРјРµС‚СЊ РїСЂР°РІР° РїРёСЃР°С‚СЊ СЃРѕРѕР±С‰РµРЅРёСЏ).\n"
-        "3. РџСЂСЏРјРѕ РІ РіСЂСѓРїРїРµ РЅР°РїРёС€РёС‚Рµ РєРѕРјР°РЅРґСѓ: <code>/setchat</code>\n"
-        "<i>(Р‘РѕС‚ РѕС‚РІРµС‚РёС‚, С‡С‚Рѕ РіСЂСѓРїРїР° СѓСЃРїРµС€РЅРѕ РїРѕРґРєР»СЋС‡РµРЅР°, Рё РІС‹ СЃС‚Р°РЅРµС‚Рµ РµС‘ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРј РІ Р±РѕС‚Рµ).</i>\n\n"
-        "<b>РЁР°Рі 2 (РћРїС†РёРѕРЅР°Р»СЊРЅРѕ): РќР°СЃС‚СЂРѕР№РєР° РўРµРј (РўРѕРїРёРєРѕРІ)</b>\n"
-        "Р•СЃР»Рё РІР°С€Р° РіСЂСѓРїРїР° СЂР°Р·РґРµР»РµРЅР° РЅР° РўРµРјС‹ (Forums), РІС‹ РјРѕР¶РµС‚Рµ СЃРґРµР»Р°С‚СЊ С‚Р°Рє, С‡С‚РѕР±С‹ Р±РѕС‚ РїРёСЃР°Р» СЂР°Р·РЅС‹Рµ СѓРІРµРґРѕРјР»РµРЅРёСЏ РІ СЂР°Р·РЅС‹Рµ С‚РµРјС‹:\n"
-        "1. Р—Р°Р№РґРёС‚Рµ РІ С‚РµРјСѓ, РєСѓРґР° Р±РѕС‚ РґРѕР»Р¶РµРЅ РїСЂРёСЃС‹Р»Р°С‚СЊ <b>РћРіРЅРµРЅРЅСѓСЋ Р­РєСЃРїРµРґРёС†РёСЋ</b> Рё РЅР°РїРёС€РёС‚Рµ РєРѕРјР°РЅРґСѓ: <code>/set_oe_topic</code>\n"
-        "2. Р—Р°Р№РґРёС‚Рµ РІ С‚РµРјСѓ РґР»СЏ <b>Р Р°Р·РѕРІС‹С… СЃРѕР±С‹С‚РёР№</b> Рё РЅР°РїРёС€РёС‚Рµ РєРѕРјР°РЅРґСѓ: <code>/set_event_topic</code>\n\n"
-        "<b>РЁР°Рі 3: РќР°СЃС‚СЂРѕР№РєР° Р·Р°РґР°РЅРёР№ (Р·РґРµСЃСЊ, РІ Р»РёС‡РЅС‹С… СЃРѕРѕР±С‰РµРЅРёСЏС…)</b>\n"
-        "1. РќР°Р¶РјРёС‚Рµ <b>В«рџ”„ Р’С‹Р±СЂР°С‚СЊ РіСЂСѓРїРїСѓВ»</b> Рё РІС‹Р±РµСЂРёС‚Рµ РІР°С€Сѓ РіСЂСѓРїРїСѓ.\n"
-        "2. РќР°Р¶РјРёС‚Рµ <b>В«рџ›Ў РќР°СЃС‚СЂРѕРёС‚СЊ РћРіРЅРµРЅРЅСѓСЋ Р­РєСЃРїРµРґРёС†РёСЋ (РћР­)В»</b> Рё РІРІРµРґРёС‚Рµ РґР°С‚Сѓ РЅР°С‡Р°Р»Р° (РїРѕРЅРµРґРµР»СЊРЅРёРє). Р‘РѕС‚ СЃР°Рј СЂР°СЃРїРёС€РµС‚ 21 РґРµРЅСЊ.\n"
-        "3. РР»Рё РЅР°Р¶РёРјР°Р№С‚Рµ <b>В«рџ”Ґ Р”РѕР±Р°РІРёС‚СЊ СЂР°Р·РѕРІРѕРµ СЃРѕР±С‹С‚РёРµВ»</b>, С‡С‚РѕР±С‹ РїРѕСЃС‚Р°РІРёС‚СЊ СЂР°Р·РѕРІС‹Рµ СЌРІРµРЅС‚С‹.\n\n"
-        "рџ’Ў <b>РљР°Рє СЂР°Р±РѕС‚Р°СЋС‚ СѓРІРµРґРѕРјР»РµРЅРёСЏ:</b>\n"
-        "Р—Р° 30, 15 Рё 5 РјРёРЅСѓС‚ РґРѕ С‚РѕРіРѕ, РєР°Рє РЅСѓР¶РЅРѕ <b>РїРѕСЃС‚Р°РІРёС‚СЊ Р·Р°РґР°РЅРёРµ РІ РёРіСЂРµ</b>, Р±РѕС‚ РїСЂРёС€Р»РµС‚ РІР°Рј (Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°Рј) СЃРѕРѕР±С‰РµРЅРёРµ СЃСЋРґР°, РІ Р»РёС‡РєСѓ. Р’С‹ РЅР°Р¶РёРјР°РµС‚Рµ В«РЇ РїРѕСЃС‚Р°РІРёР»(Р°)В», Рё Р±РѕС‚ СЃР°Рј РєСЂР°СЃРёРІРѕ РѕРїРѕРІРµС‰Р°РµС‚ РІСЃРµС… РёРіСЂРѕРєРѕРІ РІ РіСЂСѓРїРїРµ!"
+        "📖 <b>ПОДРОБНАЯ ИНСТРУКЦИЯ ПО НАСТРОЙКЕ БОТА</b>\n\n"
+        "<b>Шаг 1: Добавление в группу</b>\n"
+        "1. Добавьте бота в вашу группу/чат Telegram.\n"
+        "2. Выдайте ему права администратора (он должен иметь права писать сообщения).\n"
+        "3. Прямо в группе напишите команду: <code>/setchat</code>\n"
+        "<i>(Бот ответит, что группа успешно подключена, и вы станете её администратором в боте).</i>\n\n"
+        "<b>Шаг 2 (Опционально): Настройка Тем (Топиков)</b>\n"
+        "Если ваша группа разделена на Темы (Forums), вы можете сделать так, чтобы бот писал разные уведомления в разные темы:\n"
+        "1. Зайдите в тему, куда бот должен присылать <b>Огненную Экспедицию</b> и напишите команду: <code>/set_oe_topic</code>\n"
+        "2. Зайдите в тему для <b>Разовых событий</b> и напишите команду: <code>/set_event_topic</code>\n\n"
+        "<b>Шаг 3: Настройка заданий (здесь, в личных сообщениях)</b>\n"
+        "1. Нажмите <b>«🔄 Выбрать группу»</b> и выберите вашу группу.\n"
+        "2. Нажмите <b>«🛡 Настроить Огненную Экспедицию (ОЭ)»</b> и введите дату начала (понедельник). Бот сам распишет 21 день.\n"
+        "3. Или нажимайте <b>«🔥 Добавить разовое событие»</b>, чтобы поставить разовые эвенты.\n\n"
+        "💡 <b>Как работают уведомления:</b>\n"
+        "За 30, 15 и 5 минут до того, как нужно <b>поставить задание в игре</b>, бот пришлет вам (администраторам) сообщение сюда, в личку. Вы нажимаете «Я поставил(а)», и бот сам красиво оповещает всех игроков в группе!"
     )
-    kb = [[InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")]]
+    kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
     await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 async def setgroup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -188,7 +236,7 @@ async def setgroup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.set_admin_active_chat(q.from_user.id, chat_id)
     await send_admin_menu(update, context)
 
-# в”Ђв”Ђв”Ђ Р СѓС‡РЅС‹Рµ РїРѕРґС‚РІРµСЂР¶РґРµРЅРёСЏ Р°РґРјРёРЅР°РјРё в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Ручные подтверждения админами ───────────────────────────────────────────
 
 async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -199,20 +247,20 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
 
     conf = db.get_confirmation(conf_id)
     if not conf:
-        await q.edit_message_text("вќЊ Р—Р°РґР°РЅРёРµ СѓР¶Рµ СѓРґР°Р»РµРЅРѕ РёР»Рё РЅРµ Р°РєС‚СѓР°Р»СЊРЅРѕ.")
+        await q.edit_message_text("❌ Задание уже удалено или не актуально.")
         return
 
     chat_id = conf['chat_id']
     chat = db.get_chat(chat_id)
-    title = chat['chat_title'] if chat else "Р“СЂСѓРїРїР°"
+    title = chat['chat_title'] if chat else "Группа"
 
-    # РРјСЏ С‚РµРєСѓС‰РµРіРѕ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°
+    # Имя текущего администратора
     admin_user = q.from_user
     admin_name = admin_user.full_name or admin_user.username or f"ID:{admin_user.id}"
     admin_mention = f"<a href='tg://user?id={admin_user.id}'>{admin_name}</a>"
 
-    # Р”РµС‚Р°Р»Рё Р·Р°РґР°РЅРёСЏ
-    task_name = "РќРµРёР·РІРµСЃС‚РЅРѕРµ Р·Р°РґР°РЅРёРµ"
+    # Детали задания
+    task_name = "Неизвестное задание"
     task_type = conf['task_type']
     if task_type == 'cyclic':
         t = db.get_cyclic_task_by_id(conf['task_id'])
@@ -226,44 +274,44 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
 
     if action == "admin_take":
         if conf['status'] != 'pending_take':
-            # РџРѕРєР°Р·С‹РІР°РµРј РєС‚Рѕ СѓР¶Рµ РІР·СЏР»
-            taken_name = conf.get('taken_by_name') or "Р”СЂСѓРіРѕР№ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂ"
+            # Показываем кто уже взял
+            taken_name = conf.get('taken_by_name') or "Другой администратор"
             await q.edit_message_text(
-                f"вљ пёЏ Р—Р°РґР°РЅРёРµ СѓР¶Рµ РІР·СЏР» РІ СЂР°Р±РѕС‚Сѓ: <b>{taken_name}</b>",
+                f"⚠️ Задание уже взял в работу: <b>{taken_name}</b>",
                 parse_mode=ParseMode.HTML
             )
             return
 
         db.update_confirmation_status(conf_id, 'taken', admin_user.id, admin_name)
 
-        # РЈРІРµРґРѕРјР»СЏРµРј РґСЂСѓРіРёС… Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРІ С‡С‚Рѕ РєС‚Рѕ-С‚Рѕ РІР·СЏР» Р·Р°РґР°РЅРёРµ
+        # Уведомляем других администраторов что кто-то взял задание
         admins = db.get_all_group_admins()
         for adm in admins:
             if adm['user_id'] != admin_user.id and db.get_admin_active_chat(adm['user_id']) == chat_id:
                 try:
                     await context.bot.send_message(
                         chat_id=adm['user_id'],
-                        text=f"рџ‘¤ {admin_mention} РІР·СЏР»(Р°) РІ СЂР°Р±РѕС‚Сѓ Р·Р°РґР°РЅРёРµ <b>{task_name}</b>.",
+                        text=f"👤 {admin_mention} взял(а) в работу задание <b>{task_name}</b>.",
                         parse_mode=ParseMode.HTML
                     )
                 except Exception:
                     pass
 
-        kb = [[InlineKeyboardButton("вњ… РЇ РїРѕСЃС‚Р°РІРёР»(Р°) Р·Р°РґР°РЅРёРµ", callback_data=f"admin_done|{conf_id}")]]
+        kb = [[InlineKeyboardButton("✅ Я поставил(а) задание", callback_data=f"admin_done|{conf_id}")]]
         await q.edit_message_text(
-            f"вњ‹ Р’С‹ РІР·СЏР»Рё Р·Р°РґР°РЅРёРµ РІ СЂР°Р±РѕС‚Сѓ:\n"
-            f"вљ”пёЏ <b>{task_name}</b>\n"
-            f"рџ“Њ Р“СЂСѓРїРїР°: {title}\n\n"
-            f"Р—Р°Р№РґРёС‚Рµ РІ РёРіСЂСѓ Рё РїРѕСЃС‚Р°РІСЊС‚Рµ Р·Р°РґР°РЅРёРµ. Р—Р°С‚РµРј РЅР°Р¶РјРёС‚Рµ РєРЅРѕРїРєСѓ РЅРёР¶Рµ.",
+            f"✋ Вы взяли задание в работу:\n"
+            f"⚔️ <b>{task_name}</b>\n"
+            f"📌 Группа: {title}\n\n"
+            f"Зайдите в игру и поставьте задание. Затем нажмите кнопку ниже.",
             reply_markup=InlineKeyboardMarkup(kb),
             parse_mode=ParseMode.HTML
         )
 
     elif action == "admin_done":
         if conf['status'] == 'completed':
-            done_name = conf.get('done_by_name') or "РђРґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂ"
+            done_name = conf.get('done_by_name') or "Администратор"
             await q.edit_message_text(
-                f"вњ… Р—Р°РґР°РЅРёРµ СѓР¶Рµ РїРѕРґС‚РІРµСЂР¶РґРµРЅРѕ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРј <b>{done_name}</b>.",
+                f"✅ Задание уже подтверждено администратором <b>{done_name}</b>.",
                 parse_mode=ParseMode.HTML
             )
             return
@@ -274,33 +322,33 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
             db.update_oe_task_status(conf['task_id'], 'active')
 
         await q.edit_message_text(
-            f"вњ… РћС‚Р»РёС‡РЅРѕ, <b>{admin_name}</b>! Р’С‹ РїРѕРґС‚РІРµСЂРґРёР»Рё СЃС‚Р°СЂС‚ Р·Р°РґР°РЅРёСЏ <b>{task_name}</b>.",
+            f"✅ Отлично, <b>{admin_name}</b>! Вы подтвердили старт задания <b>{task_name}</b>.",
             parse_mode=ParseMode.HTML
         )
 
-        # РћРїСЂРµРґРµР»СЏРµРј РЅСѓР¶РЅС‹Р№ С‚РѕРїРёРє
+        # Определяем нужный топик
         thread_id = None
         if chat:
             thread_id = chat.get('cyclic_thread_id') if task_type in ('cyclic', 'oe') else chat.get('event_thread_id')
 
-        # РџСѓР±Р»РёС‡РЅРѕРµ СѓРІРµРґРѕРјР»РµРЅРёРµ РІ РіСЂСѓРїРїСѓ вЂ” СЃ РёРјРµРЅРµРј Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°
+        # Публичное уведомление в группу — с именем администратора
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
                 text=(
-                    f"рџЋ® <b>Р—РђР”РђРќРР• РќРђР§РђР›РћРЎР¬!</b>\n\n"
-                    f"вљ”пёЏ <b>{task_name}</b>\n\n"
-                    f"вњ… РџРѕСЃС‚Р°РІРёР»(Р°): {admin_mention}"
+                    f"🎮 <b>ЗАДАНИЕ НАЧАЛОСЬ!</b>\n\n"
+                    f"⚔️ <b>{task_name}</b>\n\n"
+                    f"✅ Поставил(а): {admin_mention}"
                 ),
                 parse_mode=ParseMode.HTML,
                 message_thread_id=thread_id
             )
         except Exception as e:
-            logger.error(f"РќРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РїСЂР°РІРёС‚СЊ СЃРѕРѕР±С‰РµРЅРёРµ РІ РіСЂСѓРїРїСѓ {chat_id}: {e}")
+            logger.error(f"Не удалось отправить сообщение в группу {chat_id}: {e}")
             await q.message.reply_text(
-                f"вљ пёЏ Р—Р°РґР°РЅРёРµ РѕС‚РјРµС‡РµРЅРѕ, РЅРѕ СѓРІРµРґРѕРјР»РµРЅРёРµ РІ РіСЂСѓРїРїСѓ РЅРµ РѕС‚РїСЂР°РІР»РµРЅРѕ.\n"
-                f"РћС€РёР±РєР°: {e}\n\n"
-                f"РЈР±РµРґРёС‚РµСЃСЊ С‡С‚Рѕ Р±РѕС‚ вЂ” Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂ РіСЂСѓРїРїС‹!"
+                f"⚠️ Задание отмечено, но уведомление в группу не отправлено.\n"
+                f"Ошибка: {e}\n\n"
+                f"Убедитесь что бот — администратор группы!"
             )
 
     elif action == "admin_finish_event":
@@ -309,14 +357,14 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
         if t:
             db.delete_event_task(task_id)
             await q.edit_message_text(
-                f"вњ… Р Р°Р·РѕРІРѕРµ СЃРѕР±С‹С‚РёРµ <b>{t['name']}</b> Р·Р°РІРµСЂС€РµРЅРѕ Рё СѓРґР°Р»РµРЅРѕ РёР· СЂР°СЃРїРёСЃР°РЅРёСЏ.",
+                f"✅ Разовое событие <b>{t['name']}</b> завершено и удалено из расписания.",
                 parse_mode=ParseMode.HTML
             )
         else:
-            await q.edit_message_text("вќЊ РЎРѕР±С‹С‚РёРµ СѓР¶Рµ Р±С‹Р»Рѕ СѓРґР°Р»РµРЅРѕ.")
+            await q.edit_message_text("❌ Событие уже было удалено.")
 
 
-# в”Ђв”Ђв”Ђ Р Р°СЃРїРёСЃР°РЅРёРµ (РџСЂРѕСЃРјРѕС‚СЂ) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Расписание (Просмотр) ────────────────────────────────────────────────────
 
 async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = db.get_admin_active_chat(update.effective_user.id)
@@ -325,52 +373,52 @@ async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cyclic = db.get_all_cyclic_tasks(chat_id)
     events = db.get_all_event_tasks(chat_id)
     
-    text = "рџ“„ <b>РЎРїРёСЃРѕРє РІСЃРµС… Р·Р°РґР°РЅРёР№</b>\nв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓ\n\n"
+    text = "📄 <b>Список всех заданий</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     
     if cyclic:
-        text += "рџ”„ <b>Р РµРіСѓР»СЏСЂРЅС‹Рµ:</b>\n"
+        text += "🔄 <b>Регулярные:</b>\n"
         for t in cyclic:
-            text += f" вЂў <code>[ID:{t['id']}]</code> {DAY_NAMES_SHORT[t['day_of_week']]} {t['start_time']}-{t['end_time']} : {t['name']}\n"
+            text += f" • <code>[ID:{t['id']}]</code> {DAY_NAMES_SHORT[t['day_of_week']]} {t['start_time']}-{t['end_time']} : {t['name']}\n"
         text += "\n"
         
     if events:
-        text += "рџ”Ґ <b>Р Р°Р·РѕРІС‹Рµ СЃРѕР±С‹С‚РёСЏ:</b>\n"
+        text += "🔥 <b>Разовые события:</b>\n"
         for t in events:
-            text += f" вЂў <code>[ID:{t['id']}]</code> {t['event_date']} {t['event_time']} : {t['name']}\n"
+            text += f" • <code>[ID:{t['id']}]</code> {t['event_date']} {t['event_time']} : {t['name']}\n"
             
     if not cyclic and not events:
-        text += "рџ“­ РћР±С‹С‡РЅС‹С… СЂРµРіСѓР»СЏСЂРЅС‹С… Рё СЂР°Р·РѕРІС‹С… Р·Р°РґР°РЅРёР№ РЅРµС‚.\n\n"
+        text += "📭 Обычных регулярных и разовых заданий нет.\n\n"
         
-    text += "рџ›Ў <b>РћРіРЅРµРЅРЅР°СЏ Р­РєСЃРїРµРґРёС†РёСЏ (РћР­):</b>\nР§С‚РѕР±С‹ РїРѕСЃРјРѕС‚СЂРµС‚СЊ СЂР°СЃРїРёСЃР°РЅРёРµ РћР­ РЅР° СЃРµРіРѕРґРЅСЏ РёР»Рё СѓРїСЂР°РІР»СЏС‚СЊ РёРј, РІРµСЂРЅРёС‚РµСЃСЊ РІ РіР»Р°РІРЅРѕРµ РјРµРЅСЋ Рё РЅР°Р¶РјРёС‚Рµ <b>В«вљ™пёЏ РЈРїСЂР°РІР»РµРЅРёРµ РћР­В»</b>."
+    text += "🛡 <b>Огненная Экспедиция (ОЭ):</b>\nЧтобы посмотреть расписание ОЭ на сегодня или управлять им, вернитесь в главное меню и нажмите <b>«⚙️ Управление ОЭ»</b>."
         
-    kb = [[InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")]]
+    kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
     await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
-# Р‘Р°Р·РѕРІС‹Рµ РєРѕРјР°РЅРґС‹ РіСЂСѓРїРїС‹
+# Базовые команды группы
 async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type not in (Chat.GROUP, Chat.SUPERGROUP): return
-    db.register_chat(chat.id, chat.title or "Р“СЂСѓРїРїР°")
+    db.register_chat(chat.id, chat.title or "Группа")
     db.register_group_admin(update.effective_user.id, update.effective_user.username, update.effective_user.full_name)
-    await update.message.reply_text("вњ… Р“СЂСѓРїРїР° РїРѕРґРєР»СЋС‡РµРЅР° Рє Р±РѕС‚Сѓ!")
+    await update.message.reply_text("✅ Группа подключена к боту!")
 
 async def cmd_set_oe_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type not in (Chat.GROUP, Chat.SUPERGROUP): return
     if not update.effective_message.message_thread_id:
-        await update.message.reply_text("Р­С‚Сѓ РєРѕРјР°РЅРґСѓ РЅСѓР¶РЅРѕ РїРёСЃР°С‚СЊ РІРЅСѓС‚СЂРё С‚РѕРїРёРєР° (С‚РµРјС‹)!")
+        await update.message.reply_text("Эту команду нужно писать внутри топика (темы)!")
         return
     db.set_chat_topic(chat.id, 'cyclic', update.effective_message.message_thread_id)
-    await update.message.reply_text("вњ… Р­С‚Р° С‚РµРјР° СѓСЃС‚Р°РЅРѕРІР»РµРЅР° РґР»СЏ СѓРІРµРґРѕРјР»РµРЅРёР№ РћР­ / Р¦РёРєР»РёС‡РЅС‹С… Р·Р°РґР°РЅРёР№!")
+    await update.message.reply_text("✅ Эта тема установлена для уведомлений ОЭ / Цикличных заданий!")
 
 async def cmd_set_event_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type not in (Chat.GROUP, Chat.SUPERGROUP): return
     if not update.effective_message.message_thread_id:
-        await update.message.reply_text("Р­С‚Сѓ РєРѕРјР°РЅРґСѓ РЅСѓР¶РЅРѕ РїРёСЃР°С‚СЊ РІРЅСѓС‚СЂРё С‚РѕРїРёРєР° (С‚РµРјС‹)!")
+        await update.message.reply_text("Эту команду нужно писать внутри топика (темы)!")
         return
     db.set_chat_topic(chat.id, 'event', update.effective_message.message_thread_id)
-    await update.message.reply_text("вњ… Р­С‚Р° С‚РµРјР° СѓСЃС‚Р°РЅРѕРІР»РµРЅР° РґР»СЏ СЂР°Р·РѕРІС‹С… СЃРѕР±С‹С‚РёР№!")
+    await update.message.reply_text("✅ Эта тема установлена для разовых событий!")
 
 async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
@@ -384,13 +432,13 @@ async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cyclic = db.get_cyclic_tasks_for_day(chat_id, now.weekday())
     events = db.get_event_tasks_for_date(chat_id, date_str)
     
-    text = f"рџ“… <b>Р Р°СЃРїРёСЃР°РЅРёРµ РЅР° СЃРµРіРѕРґРЅСЏ</b> ({date_str})\nв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓ\n\n"
+    text = f"📅 <b>Расписание на сегодня</b> ({date_str})\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     for t in cyclic:
-        text += f"рџ”„ <code>{t['start_time']} - {t['end_time']}</code> вљ”пёЏ {t['name']}\n"
+        text += f"🔄 <code>{t['start_time']} - {t['end_time']}</code> ⚔️ {t['name']}\n"
     for t in events:
-        text += f"рџ”Ґ <code>{t['event_time']}</code> вљ”пёЏ {t['name']}\n"
+        text += f"🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
         
-    if not cyclic and not events: text += "рџґ Р—Р°РґР°РЅРёР№ РЅРµС‚."
+    if not cyclic and not events: text += "😴 Заданий нет."
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -398,16 +446,16 @@ async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = chat.id if chat.type in (Chat.GROUP, Chat.SUPERGROUP) else db.get_admin_active_chat(update.effective_user.id)
     if not chat_id: return
     
-    text = "рџ“† <b>Р Р°СЃРїРёСЃР°РЅРёРµ РЅР° РЅРµРґРµР»СЋ</b>\nв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓв”Ѓ\n"
+    text = "📆 <b>Расписание на неделю</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
     for day in range(7):
         tasks = db.get_cyclic_tasks_for_day(chat_id, day)
         if tasks:
-            text += f"\nрџ“Њ <b>{DAY_NAMES_FULL[day]}</b>\n"
-            for t in tasks: text += f" <code>{t['start_time']}-{t['end_time']}</code> вљ”пёЏ {t['name']}\n"
+            text += f"\n📌 <b>{DAY_NAMES_FULL[day]}</b>\n"
+            for t in tasks: text += f" <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
             
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
-# в”Ђв”Ђв”Ђ Р”РѕР±Р°РІР»РµРЅРёРµ Р Р°Р·РѕРІРѕРіРѕ РЎРѕР±С‹С‚РёСЏ (WIZARD) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Добавление Разового События (WIZARD) ───────────────────────────────────
 
 async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -418,8 +466,8 @@ async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_chat_id'] = chat_id
     
     await q.edit_message_text(
-        "рџ”Ґ <b>РЎРѕР·РґР°РЅРёРµ СЂР°Р·РѕРІРѕРіРѕ СЃРѕР±С‹С‚РёСЏ</b>\n\n"
-        "РЁР°Рі 1: РќР°РїРёС€РёС‚Рµ С‚РµРєСЃС‚РѕРј <b>РЅР°Р·РІР°РЅРёРµ СЃРѕР±С‹С‚РёСЏ</b> (РЅР°РїСЂРёРјРµСЂ: <i>РќР°С€РµСЃС‚РІРёРµ РґСѓС…РѕРІ</i>):",
+        "🔥 <b>Создание разового события</b>\n\n"
+        "Шаг 1: Напишите текстом <b>название события</b> (например: <i>Нашествие духов</i>):",
         parse_mode=ParseMode.HTML
     )
     return EV_NAME
@@ -427,7 +475,7 @@ async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ev_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_name'] = update.message.text
     await update.message.reply_text(
-        "РЁР°Рі 2: РќР°РїРёС€РёС‚Рµ <b>РґР°С‚Сѓ Рё РІСЂРµРјСЏ</b> СЃРѕР±С‹С‚РёСЏ РІ С„РѕСЂРјР°С‚Рµ <code>Р”Р”.РњРњ Р§Р§:РњРњ</code> (РЅР°РїСЂРёРјРµСЂ: <code>25.04 19:30</code>):",
+        "Шаг 2: Напишите <b>дату и время</b> события в формате <code>ДД.ММ ЧЧ:ММ</code> (например: <code>25.04 19:30</code>):",
         parse_mode=ParseMode.HTML
     )
     return EV_DATE
@@ -439,16 +487,16 @@ async def ev_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data['ev_date_str'] = dt.strftime("%d.%m.%Y")
         context.user_data['ev_time_str'] = dt.strftime("%H:%M")
     except ValueError:
-        await update.message.reply_text("вќЊ РћС€РёР±РєР° С„РѕСЂРјР°С‚Р°. РџРѕР¶Р°Р»СѓР№СЃС‚Р°, РёСЃРїРѕР»СЊР·СѓР№С‚Рµ С„РѕСЂРјР°С‚ <code>Р”Р”.РњРњ Р§Р§:РњРњ</code> (РЅР°РїСЂРёРјРµСЂ: <code>25.04 19:30</code>):", parse_mode=ParseMode.HTML)
+        await update.message.reply_text("❌ Ошибка формата. Пожалуйста, используйте формат <code>ДД.ММ ЧЧ:ММ</code> (например: <code>25.04 19:30</code>):", parse_mode=ParseMode.HTML)
         return EV_DATE
 
     kb = [
-        [InlineKeyboardButton("Р—Р° 30, 15 Рё 5 РјРёРЅСѓС‚", callback_data="30,15,5")],
-        [InlineKeyboardButton("РўРѕР»СЊРєРѕ Р·Р° 5 РјРёРЅСѓС‚", callback_data="5")],
-        [InlineKeyboardButton("Р‘РµР· СѓРІРµРґРѕРјР»РµРЅРёР№ Р°РґРјРёРЅР°Рј", callback_data="0")]
+        [InlineKeyboardButton("За 30, 15 и 5 минут", callback_data="30,15,5")],
+        [InlineKeyboardButton("Только за 5 минут", callback_data="5")],
+        [InlineKeyboardButton("Без уведомлений админам", callback_data="0")]
     ]
     await update.message.reply_text(
-        "РЁР°Рі 3: Р’С‹Р±РµСЂРёС‚Рµ <b>РІСЂРµРјСЏ СѓРІРµРґРѕРјР»РµРЅРёР№ РґР»СЏ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРІ</b> (РґРѕ СЃС‚Р°СЂС‚Р°):",
+        "Шаг 3: Выберите <b>время уведомлений для администраторов</b> (до старта):",
         reply_markup=InlineKeyboardMarkup(kb),
         parse_mode=ParseMode.HTML
     )
@@ -462,11 +510,11 @@ async def ev_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ev_admin_notif'] = q.data
     
     kb = [
-        [InlineKeyboardButton("РўРѕР»СЊРєРѕ РІ РјРѕРјРµРЅС‚ СЃС‚Р°СЂС‚Р°", callback_data="0")],
-        [InlineKeyboardButton("Р—Р° 15 РјРёРЅ Рё РІ РјРѕРјРµРЅС‚ СЃС‚Р°СЂС‚Р°", callback_data="15,0")]
+        [InlineKeyboardButton("Только в момент старта", callback_data="0")],
+        [InlineKeyboardButton("За 15 мин и в момент старта", callback_data="15,0")]
     ]
     await q.edit_message_text(
-        "РЁР°Рі 4: Р’С‹Р±РµСЂРёС‚Рµ <b>РІСЂРµРјСЏ СѓРІРµРґРѕРјР»РµРЅРёР№ РґР»СЏ РёРіСЂРѕРєРѕРІ</b> (РїСѓР±Р»РёС‡РЅРѕ РІ РіСЂСѓРїРїСѓ):",
+        "Шаг 4: Выберите <b>время уведомлений для игроков</b> (публично в группу):",
         reply_markup=InlineKeyboardMarkup(kb),
         parse_mode=ParseMode.HTML
     )
@@ -484,11 +532,11 @@ async def ev_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ud['ev_admin_notif'], ud['ev_player_notif']
     )
     
-    kb = [[InlineKeyboardButton("Р’РµСЂРЅСѓС‚СЊСЃСЏ РІ РјРµРЅСЋ", callback_data="menu|back")]]
-    await q.edit_message_text("вњ… Р Р°Р·РѕРІРѕРµ СЃРѕР±С‹С‚РёРµ СѓСЃРїРµС€РЅРѕ РґРѕР±Р°РІР»РµРЅРѕ!", reply_markup=InlineKeyboardMarkup(kb))
+    kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
+    await q.edit_message_text("✅ Разовое событие успешно добавлено!", reply_markup=InlineKeyboardMarkup(kb))
     return ConversationHandler.END
 
-# в”Ђв”Ђв”Ђ Р”РѕР±Р°РІР»РµРЅРёРµ Р¦РёРєР»РёС‡РЅРѕРіРѕ РЎРѕР±С‹С‚РёСЏ (WIZARD) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Добавление Цикличного События (WIZARD) ─────────────────────────────────
 
 async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -507,7 +555,7 @@ async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if row: kb.append(row)
     
     await q.edit_message_text(
-        "рџ”„ <b>РЎРѕР·РґР°РЅРёРµ СЂРµРіСѓР»СЏСЂРЅРѕРіРѕ Р·Р°РґР°РЅРёСЏ</b>\n\nРЁР°Рі 1: Р’С‹Р±РµСЂРёС‚Рµ <b>РґРµРЅСЊ РЅРµРґРµР»Рё</b>:",
+        "🔄 <b>Создание регулярного задания</b>\n\nШаг 1: Выберите <b>день недели</b>:",
         reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML
     )
     return CYC_DAY
@@ -518,35 +566,35 @@ async def cyc_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
     
     context.user_data['cyc_day'] = int(q.data)
-    await q.edit_message_text("РЁР°Рі 2: РќР°РїРёС€РёС‚Рµ <b>РЅР°Р·РІР°РЅРёРµ</b> Р·Р°РґР°РЅРёСЏ:", parse_mode=ParseMode.HTML)
+    await q.edit_message_text("Шаг 2: Напишите <b>название</b> задания:", parse_mode=ParseMode.HTML)
     return CYC_NAME
 
 async def cyc_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['cyc_name'] = update.message.text
-    await update.message.reply_text("РЁР°Рі 3: РќР°РїРёС€РёС‚Рµ <b>РІСЂРµРјСЏ РЅР°С‡Р°Р»Р°</b> (<code>Р§Р§:РњРњ</code>):", parse_mode=ParseMode.HTML)
+    await update.message.reply_text("Шаг 3: Напишите <b>время начала</b> (<code>ЧЧ:ММ</code>):", parse_mode=ParseMode.HTML)
     return CYC_START
 
 async def cyc_start_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['cyc_start'] = update.message.text.strip()
-    await update.message.reply_text("РЁР°Рі 4: РќР°РїРёС€РёС‚Рµ <b>РІСЂРµРјСЏ РѕРєРѕРЅС‡Р°РЅРёСЏ</b> (<code>Р§Р§:РњРњ</code>):", parse_mode=ParseMode.HTML)
+    await update.message.reply_text("Шаг 4: Напишите <b>время окончания</b> (<code>ЧЧ:ММ</code>):", parse_mode=ParseMode.HTML)
     return CYC_END
 
 async def cyc_end_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ud = context.user_data
     db.add_cyclic_task(ud['cyc_chat_id'], ud['cyc_day'], ud['cyc_name'], ud['cyc_start'], update.message.text.strip())
-    kb = [[InlineKeyboardButton("Р’РµСЂРЅСѓС‚СЊСЃСЏ РІ РјРµРЅСЋ", callback_data="menu|back")]]
-    await update.message.reply_text("вњ… Р РµРіСѓР»СЏСЂРЅРѕРµ Р·Р°РґР°РЅРёРµ СЃРѕС…СЂР°РЅРµРЅРѕ!", reply_markup=InlineKeyboardMarkup(kb))
+    kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
+    await update.message.reply_text("✅ Регулярное задание сохранено!", reply_markup=InlineKeyboardMarkup(kb))
     return ConversationHandler.END
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.message: await update.message.reply_text("РћС‚РјРµРЅРµРЅРѕ.")
+    if update.message: await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 
-# в”Ђв”Ђв”Ђ РќР°СЃС‚СЂРѕР№РєР° РћР­ (WIZARD) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Настройка ОЭ (WIZARD) ────────────────────────────────────────────────────
 OE_START_DATE, OE_TZ, OE_TIME1, OE_SEQ1, OE_TIME2, OE_SEQ2 = range(1, 7)
 
-# РљРЅРѕРїРєРё РґР»СЏ СЃР±РѕСЂС‰РёРєР° РїРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚Рё
-OE_TASK_TYPES = ['Р‘Р°С€РЅРё', 'РЎС‚СЂР°Р¶Рё', 'РўРёС‚Р°РЅС‹', 'РџР’Рџ', 'Р—РѕР»РѕС‚Рѕ']
+# Кнопки для сборщика последовательности
+OE_TASK_TYPES = ['Башни', 'Стражи', 'Титаны', 'ПВП', 'Золото']
 
 async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -556,8 +604,8 @@ async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['oe_chat_id'] = chat_id
     
     await q.edit_message_text(
-        "рџ›Ў <b>РќР°СЃС‚СЂРѕР№РєР° РћРіРЅРµРЅРЅРѕР№ Р­РєСЃРїРµРґРёС†РёРё (21 РґРµРЅСЊ)</b>\n\n"
-        "РЁР°Рі 1: РќР°РїРёС€РёС‚Рµ РґР°С‚Сѓ СЃС‚Р°СЂС‚Р° РћР­ (РїРѕРЅРµРґРµР»СЊРЅРёРє РїРµСЂРІРѕР№ РЅРµРґРµР»Рё) РІ С„РѕСЂРјР°С‚Рµ <code>Р”Р”.РњРњ.Р“Р“Р“Р“</code> (РЅР°РїСЂРёРјРµСЂ: <code>15.04.2026</code>):",
+        "🛡 <b>Настройка Огненной Экспедиции (21 день)</b>\n\n"
+        "Шаг 1: Напишите дату старта ОЭ (понедельник первой недели) в формате <code>ДД.ММ.ГГГГ</code> (например: <code>15.04.2026</code>):",
         parse_mode=ParseMode.HTML
     )
     return OE_START_DATE
@@ -567,10 +615,10 @@ async def oe_setup_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         dt = datetime.strptime(text, "%d.%m.%Y")
         if dt.weekday() != 0:
-            await update.message.reply_text("вљ пёЏ Р’РЅРёРјР°РЅРёРµ: РґР°С‚Р° СЃС‚Р°СЂС‚Р° РґРѕР»Р¶РЅР° Р±С‹С‚СЊ РїРѕРЅРµРґРµР»СЊРЅРёРєРѕРј. РџРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰Рµ СЂР°Р· РІ С„РѕСЂРјР°С‚Рµ <code>Р”Р”.РњРњ.Р“Р“Р“Р“</code>:", parse_mode=ParseMode.HTML)
+            await update.message.reply_text("⚠️ Внимание: дата старта должна быть понедельником. Попробуйте еще раз в формате <code>ДД.ММ.ГГГГ</code>:", parse_mode=ParseMode.HTML)
             return OE_START_DATE
     except ValueError:
-        await update.message.reply_text("вќЊ РћС€РёР±РєР° С„РѕСЂРјР°С‚Р°. РџРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰Рµ СЂР°Р· РІ С„РѕСЂРјР°С‚Рµ <code>Р”Р”.РњРњ.Р“Р“Р“Р“</code>:", parse_mode=ParseMode.HTML)
+        await update.message.reply_text("❌ Ошибка формата. Попробуйте еще раз в формате <code>ДД.ММ.ГГГГ</code>:", parse_mode=ParseMode.HTML)
         return OE_START_DATE
         
     context.user_data['oe_start_date'] = text
@@ -579,22 +627,22 @@ async def oe_setup_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     current_tz = chat.get('timezone', 'Europe/Moscow')
     
     await update.message.reply_text(
-        f"РЁР°Рі 2: Р’РІРµРґРёС‚Рµ <b>С‡Р°СЃРѕРІРѕР№ РїРѕСЏСЃ</b> (РЅР°РїСЂРёРјРµСЂ <code>Europe/Moscow</code> РёР»Рё <code>Asia/Yekaterinburg</code>).\n"
-        f"РўРµРєСѓС‰РёР№ С‡Р°СЃРѕРІРѕР№ РїРѕСЏСЃ РіСЂСѓРїРїС‹: <b>{current_tz}</b>.\n"
-        f"Р•СЃР»Рё С…РѕС‚РёС‚Рµ РѕСЃС‚Р°РІРёС‚СЊ С‚РµРєСѓС‰РёР№, РїСЂРѕСЃС‚Рѕ РЅР°РїРёС€РёС‚Рµ: <code>РѕРє</code>",
+        f"Шаг 2: Введите <b>часовой пояс</b> (например <code>Europe/Moscow</code> или <code>Asia/Yekaterinburg</code>).\n"
+        f"Текущий часовой пояс группы: <b>{current_tz}</b>.\n"
+        f"Если хотите оставить текущий, просто напишите: <code>ок</code>",
         parse_mode=ParseMode.HTML
     )
     return OE_TZ
 
 async def oe_setup_tz(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
-    if text.lower() != 'РѕРє':
-        # РџСЂРѕСЃС‚Р°СЏ РїСЂРѕРІРµСЂРєР° РЅР° РІР°Р»РёРґРЅРѕСЃС‚СЊ tz (РѕРїС†РёРѕРЅР°Р»СЊРЅРѕ РјРѕР¶РЅРѕ РґРѕР±Р°РІРёС‚СЊ pytz)
+    if text.lower() != 'ок':
+        # Простая проверка на валидность tz (опционально можно добавить pytz)
         db.conn.execute("UPDATE chats SET timezone = ? WHERE chat_id = ?", (text, context.user_data['oe_chat_id']))
         db.conn.commit()
         
     await update.message.reply_text(
-        "РЁР°Рі 3: Р’РІРµРґРёС‚Рµ <b>РІСЂРµРјСЏ РЅР°С‡Р°Р»Р° РїРµСЂРІРѕРіРѕ Р·Р°РґР°РЅРёСЏ</b> РґР»СЏ РџР•Р Р’Р«РҐ 6 Р”РќР•Р™ (РџРЅ-РЎР±) РІ С„РѕСЂРјР°С‚Рµ <code>Р§Р§:РњРњ</code> (РЅР°РїСЂРёРјРµСЂ <code>08:00</code>):",
+        "Шаг 3: Введите <b>время начала первого задания</b> для ПЕРВЫХ 6 ДНЕЙ (Пн-Сб) в формате <code>ЧЧ:ММ</code> (например <code>08:00</code>):",
         parse_mode=ParseMode.HTML
     )
     return OE_TIME1
@@ -602,7 +650,7 @@ async def oe_setup_tz(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def oe_setup_time1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['oe_time1'] = update.message.text.strip()
     context.user_data['oe_seq1'] = []
-    await _send_seq_builder(update, context, "РџР•Р Р’Р«РҐ 6 Р”РќР•Р™", 'oe_seq1')
+    await _send_seq_builder(update, context, "ПЕРВЫХ 6 ДНЕЙ", 'oe_seq1')
     return OE_SEQ1
 
 async def oe_setup_seq1(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -612,13 +660,13 @@ async def oe_setup_seq1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     if q.data == "seq_done":
         if not context.user_data['oe_seq1']:
-            await q.edit_message_text("вќЊ Р’С‹ РЅРµ РІС‹Р±СЂР°Р»Рё РЅРё РѕРґРЅРѕРіРѕ Р·Р°РґР°РЅРёСЏ. РџРѕРїСЂРѕР±СѓР№С‚Рµ Р·Р°РЅРѕРІРѕ С‡РµСЂРµР· РјРµРЅСЋ.")
+            await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
             return ConversationHandler.END
             
-        await q.edit_message_text("вњ… РЁР°Р±Р»РѕРЅ РґР»СЏ РїРµСЂРІС‹С… 6 РґРЅРµР№ СЃРѕС…СЂР°РЅРµРЅ!")
+        await q.edit_message_text("✅ Шаблон для первых 6 дней сохранен!")
         await context.bot.send_message(
             chat_id=q.message.chat_id,
-            text="РЁР°Рі 5: Р’РІРµРґРёС‚Рµ <b>РІСЂРµРјСЏ РЅР°С‡Р°Р»Р° РїРµСЂРІРѕРіРѕ Р·Р°РґР°РЅРёСЏ</b> РґР»СЏ РћРЎРўРђР›Р¬РќР«РҐ 15 Р”РќР•Р™ (СЃРѕ 2-Р№ РЅРµРґРµР»Рё) РІ С„РѕСЂРјР°С‚Рµ <code>Р§Р§:РњРњ</code> (РЅР°РїСЂРёРјРµСЂ <code>03:00</code>):",
+            text="Шаг 5: Введите <b>время начала первого задания</b> для ОСТАЛЬНЫХ 15 ДНЕЙ (со 2-й недели) в формате <code>ЧЧ:ММ</code> (например <code>03:00</code>):",
             parse_mode=ParseMode.HTML
         )
         return OE_TIME2
@@ -627,13 +675,13 @@ async def oe_setup_seq1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         context.user_data['oe_seq1'].append(q.data.split("|")[1])
         
-    await _send_seq_builder(update, context, "РџР•Р Р’Р«РҐ 6 Р”РќР•Р™", 'oe_seq1', is_edit=True)
+    await _send_seq_builder(update, context, "ПЕРВЫХ 6 ДНЕЙ", 'oe_seq1', is_edit=True)
     return OE_SEQ1
 
 async def oe_setup_time2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['oe_time2'] = update.message.text.strip()
     context.user_data['oe_seq2'] = []
-    await _send_seq_builder(update, context, "РћРЎРўРђР›Р¬РќР«РҐ 15 Р”РќР•Р™", 'oe_seq2')
+    await _send_seq_builder(update, context, "ОСТАЛЬНЫХ 15 ДНЕЙ", 'oe_seq2')
     return OE_SEQ2
 
 async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -643,10 +691,10 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     if q.data == "seq_done":
         if not context.user_data['oe_seq2']:
-            await q.edit_message_text("вќЊ Р’С‹ РЅРµ РІС‹Р±СЂР°Р»Рё РЅРё РѕРґРЅРѕРіРѕ Р·Р°РґР°РЅРёСЏ. РџРѕРїСЂРѕР±СѓР№С‚Рµ Р·Р°РЅРѕРІРѕ С‡РµСЂРµР· РјРµРЅСЋ.")
+            await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
             return ConversationHandler.END
             
-        await q.edit_message_text("вњ… РЁР°Р±Р»РѕРЅ РґР»СЏ РѕСЃС‚Р°Р»СЊРЅС‹С… РґРЅРµР№ СЃРѕС…СЂР°РЅРµРЅ!\nвЏі Р“РµРЅРµСЂРёСЂСѓСЋ РєР°РјРїР°РЅРёСЋ...")
+        await q.edit_message_text("✅ Шаблон для остальных дней сохранен!\n⏳ Генерирую кампанию...")
         
         ud = context.user_data
         from oe_templates import generate_oe_campaign
@@ -656,10 +704,10 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ud['oe_time2'], ud['oe_seq2'], db
         )
         
-        kb = [[InlineKeyboardButton("Р’РµСЂРЅСѓС‚СЊСЃСЏ РІ РјРµРЅСЋ", callback_data="menu|back")]]
+        kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
         await context.bot.send_message(
             chat_id=q.message.chat_id,
-            text="вњ… Р Р°СЃРїРёСЃР°РЅРёРµ РћРіРЅРµРЅРЅРѕР№ Р­РєСЃРїРµРґРёС†РёРё РЅР° 21 РґРµРЅСЊ СѓСЃРїРµС€РЅРѕ СЃРіРµРЅРµСЂРёСЂРѕРІР°РЅРѕ!\nРўРµРїРµСЂСЊ РІС‹ РјРѕР¶РµС‚Рµ СѓРїСЂР°РІР»СЏС‚СЊ РёРј РІ РјРµРЅСЋ В«вљ™пёЏ РЈРїСЂР°РІР»РµРЅРёРµ РћР­В».",
+            text="✅ Расписание Огненной Экспедиции на 21 день успешно сгенерировано!\nТеперь вы можете управлять им в меню «⚙️ Управление ОЭ».",
             reply_markup=InlineKeyboardMarkup(kb)
         )
         return ConversationHandler.END
@@ -668,17 +716,17 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         context.user_data['oe_seq2'].append(q.data.split("|")[1])
         
-    await _send_seq_builder(update, context, "РћРЎРўРђР›Р¬РќР«РҐ 15 Р”РќР•Р™", 'oe_seq2', is_edit=True)
+    await _send_seq_builder(update, context, "ОСТАЛЬНЫХ 15 ДНЕЙ", 'oe_seq2', is_edit=True)
     return OE_SEQ2
 
 async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, title: str, seq_key: str, is_edit: bool = False):
     seq = context.user_data.get(seq_key, [])
-    seq_str = " -> ".join(seq) if seq else "РџРѕРєР° РїСѓСЃС‚Рѕ"
+    seq_str = " -> ".join(seq) if seq else "Пока пусто"
     
     text = (
-        f"рџ›  <b>РЎР±РѕСЂРєР° С€Р°Р±Р»РѕРЅР° РґР»СЏ {title}</b>\n\n"
-        f"Р’Р°С€ С‚РµРєСѓС‰РёР№ СЃРїРёСЃРѕРє:\n<code>{seq_str}</code>\n\n"
-        "РќР°Р¶РёРјР°Р№С‚Рµ РЅР° РєРЅРѕРїРєРё РЅРёР¶Рµ, С‡С‚РѕР±С‹ РґРѕР±Р°РІРёС‚СЊ Р·Р°РґР°РЅРёРµ РІ СЃРїРёСЃРѕРє. РџРѕ РѕРєРѕРЅС‡Р°РЅРёРё РЅР°Р¶РјРёС‚Рµ <b>В«Р“РѕС‚РѕРІРѕВ»</b>."
+        f"🛠 <b>Сборка шаблона для {title}</b>\n\n"
+        f"Ваш текущий список:\n<code>{seq_str}</code>\n\n"
+        "Нажимайте на кнопки ниже, чтобы добавить задание в список. По окончании нажмите <b>«Готово»</b>."
     )
     
     kb = []
@@ -691,8 +739,8 @@ async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     if row: kb.append(row)
     
     kb.append([
-        InlineKeyboardButton("рџ—‘ РћС‡РёСЃС‚РёС‚СЊ", callback_data="seq_clear"),
-        InlineKeyboardButton("вњ… Р“РѕС‚РѕРІРѕ", callback_data="seq_done")
+        InlineKeyboardButton("🗑 Очистить", callback_data="seq_clear"),
+        InlineKeyboardButton("✅ Готово", callback_data="seq_done")
     ])
     
     markup = InlineKeyboardMarkup(kb)
@@ -701,14 +749,14 @@ async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     else:
         await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
-# в”Ђв”Ђв”Ђ РЈРїСЂР°РІР»РµРЅРёРµ РћР­ (РџСЂРѕСЃРјРѕС‚СЂ Рё РїР°СѓР·Р°) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Управление ОЭ (Просмотр и пауза) ─────────────────────────────────────────
 
 async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     chat_id = db.get_admin_active_chat(q.from_user.id)
     if not chat_id:
         if q:
-            await q.edit_message_text("вљ пёЏ РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РіСЂСѓРїРїСѓ РІ РјРµРЅСЋ: <b>В«рџ”„ Р’С‹Р±СЂР°С‚СЊ РіСЂСѓРїРїСѓВ»</b>.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")]]))
+            await q.edit_message_text("⚠️ Сначала выберите группу в меню: <b>«🔄 Выбрать группу»</b>.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]))
         return
     
     tz = get_chat_tz(chat_id)
@@ -719,33 +767,33 @@ async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     tasks = db.get_oe_tasks_for_date(chat_id, today_str)
     
-    text = f"вљ™пёЏ <b>РЈРїСЂР°РІР»РµРЅРёРµ РћР­</b>\n\nрџ“… <b>РЎРµРіРѕРґРЅСЏ ({today_str}):</b>\n"
+    text = f"⚙️ <b>Управление ОЭ</b>\n\n📅 <b>Сегодня ({today_str}):</b>\n"
     if is_paused:
-        text += "вљ пёЏ <b>Р РђРЎРџРРЎРђРќРР• РќРђ РџРђРЈР—Р• (Р’РѕРµРЅРЅРѕРµ РїРѕР»РѕР¶РµРЅРёРµ)</b>\nРЈРІРµРґРѕРјР»РµРЅРёСЏ РїСЂРёС…РѕРґРёС‚СЊ РЅРµ Р±СѓРґСѓС‚.\n\n"
+        text += "⚠️ <b>РАСПИСАНИЕ НА ПАУЗЕ (Военное положение)</b>\nУведомления приходить не будут.\n\n"
     
     if not tasks:
-        text += "РќРµС‚ Р°РєС‚РёРІРЅС‹С… Р·Р°РґР°РЅРёР№ РћР­.\n"
+        text += "Нет активных заданий ОЭ.\n"
     else:
         for t in tasks:
-            status_ico = "вњ…" if t['status'] == 'completed' else "в–¶пёЏ"
+            status_ico = "✅" if t['status'] == 'completed' else "▶️"
             text += f"{status_ico} <code>{t['start_time']}</code> {t['name']} (ID:{t['id']})\n"
             
-    text += "\nР’С‹Р±РµСЂРёС‚Рµ РґРµР№СЃС‚РІРёРµ:"
+    text += "\nВыберите действие:"
     
     kb = []
     if is_paused:
-        kb.append([InlineKeyboardButton("в–¶пёЏ Р’РѕР·РѕР±РЅРѕРІРёС‚СЊ СЂР°СЃРїРёСЃР°РЅРёРµ", callback_data="oemng|resume")])
+        kb.append([InlineKeyboardButton("▶️ Возобновить расписание", callback_data="oemng|resume")])
     else:
-        kb.append([InlineKeyboardButton("вЏё РџР°СѓР·Р° СЂР°СЃРїРёСЃР°РЅРёСЏ (Р’РѕР№РЅР°)", callback_data="oemng|pause")])
+        kb.append([InlineKeyboardButton("⏸ Пауза расписания (Война)", callback_data="oemng|pause")])
         
-    kb.append([InlineKeyboardButton("рџ—‘ РЈРґР°Р»РёС‚СЊ Р·Р°РґР°РЅРёРµ", callback_data="oemng|delete")])
-    kb.append([InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")])
+    kb.append([InlineKeyboardButton("🗑 Удалить задание", callback_data="oemng|delete")])
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
     
     if update.callback_query:
         try:
             await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
         except Exception:
-            pass # РРіРЅРѕСЂРёСЂСѓРµРј BadRequest (Message is not modified)
+            pass # Игнорируем BadRequest (Message is not modified)
     else:
         await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
@@ -767,7 +815,7 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _show_oe_manage(update, context)
         
     elif action == "resume":
-        text = "Р’С‹ РІРѕР·РѕР±РЅРѕРІР»СЏРµС‚Рµ СЂР°СЃРїРёСЃР°РЅРёРµ.\n<b>РљР°РєРѕРµ Р·Р°РґР°РЅРёРµ РІС‹ Р±СѓРґРµС‚Рµ СЃС‚Р°РІРёС‚СЊ РџР РЇРњРћ РЎР•Р™Р§РђРЎ?</b>\nР‘РѕС‚ РїРµСЂРµСЃС‡РёС‚Р°РµС‚ РІСЃС‘ РѕСЃС‚Р°РІС€РµРµСЃСЏ СЂР°СЃРїРёСЃР°РЅРёРµ РЅР° СЃРµРіРѕРґРЅСЏ, РѕС‚С‚Р°Р»РєРёРІР°СЏСЃСЊ РѕС‚ С‚РµРєСѓС‰РµРіРѕ РІСЂРµРјРµРЅРё."
+        text = "Вы возобновляете расписание.\n<b>Какое задание вы будете ставить ПРЯМО СЕЙЧАС?</b>\nБот пересчитает всё оставшееся расписание на сегодня, отталкиваясь от текущего времени."
         kb = []
         row = []
         for t in OE_TASK_TYPES:
@@ -776,33 +824,33 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 kb.append(row)
                 row = []
         if row: kb.append(row)
-        kb.append([InlineKeyboardButton("РћС‚РјРµРЅР°", callback_data="menu|oe_manage")])
+        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
         
     elif action == "resume_with":
         task_name = parts[2]
         from oe_templates import TASK_TYPES
         
-        # РџРѕР»СѓС‡Р°РµРј РІСЃРµ РѕСЃС‚Р°РІС€РёРµСЃСЏ Р·Р°РґР°С‡Рё РЅР° СЃРµРіРѕРґРЅСЏ
+        # Получаем все оставшиеся задачи на сегодня
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
         pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped')]
         
         if not pending_tasks:
             db.set_oe_paused(chat_id, False)
-            await q.edit_message_text("вњ… Р Р°СЃРїРёСЃР°РЅРёРµ РІРѕР·РѕР±РЅРѕРІР»РµРЅРѕ, РЅРѕ РЅР° СЃРµРіРѕРґРЅСЏ Р·Р°РґР°РЅРёР№ Р±РѕР»СЊС€Рµ РЅРµС‚.")
+            await q.edit_message_text("✅ Расписание возобновлено, но на сегодня заданий больше нет.")
             return
             
-        # РќР°С‡РёРЅР°РµРј РїРµСЂРµСЃС‡РµС‚ СЃ С‚РµРєСѓС‰РµРіРѕ РІСЂРµРјРµРЅРё
+        # Начинаем пересчет с текущего времени
         current_dt = now
         
         for t in pending_tasks:
-            # РџРµСЂРІРѕРµ Р·Р°РґР°РЅРёРµ Р±СѓРґРµС‚ С‚РµРј, РєРѕС‚РѕСЂРѕРµ РІС‹Р±СЂР°Р» СЋР·РµСЂ, РµСЃР»Рё СЌС‚Рѕ РїРµСЂРІС‹Р№ РїСЂРѕС…РѕРґ? 
-            # РќРµС‚, СЋР·РµСЂ СЃС‚Р°РІРёС‚ РЎР•Р™Р§РђРЎ Р·Р°РґР°С‡Сѓ task_name.
-            # Р•СЃР»Рё С‚РµРєСѓС‰Р°СЏ РїРµСЂРІР°СЏ Р·Р°РґР°С‡Р° РІ СЂР°СЃРїРёСЃР°РЅРёРё РЅРµ СЃРѕРІРїР°РґР°РµС‚, РјС‹ РјРѕР¶РµРј РїСЂРѕСЃС‚Рѕ РїРѕРјРµРЅСЏС‚СЊ РµС‘ С‚РёРї, РёР»Рё РѕСЃС‚Р°РІРёС‚СЊ РєР°Рє РµСЃС‚СЊ.
-            # Р’ РўР— СЃРєР°Р·Р°РЅРѕ "Р’С‹Р±РёСЂР°РµС‚ Р‘Р°С€РЅРё, Р±РѕС‚ РіРµРЅРµСЂРёСЂСѓРµС‚ РЅРѕРІРѕРµ РІСЂРµРјСЏ". Р”Р°РІР°Р№С‚Рµ РїСЂРѕСЃС‚Рѕ СЃРґРІРёРіР°С‚СЊ СЃС‚Р°СЂС‚ РџР•Р Р’РћР™ Р·Р°РґР°С‡Рё РЅР° РЎР•Р™Р§РђРЎ.
+            # Первое задание будет тем, которое выбрал юзер, если это первый проход? 
+            # Нет, юзер ставит СЕЙЧАС задачу task_name.
+            # Если текущая первая задача в расписании не совпадает, мы можем просто поменять её тип, или оставить как есть.
+            # В ТЗ сказано "Выбирает Башни, бот генерирует новое время". Давайте просто сдвигать старт ПЕРВОЙ задачи на СЕЙЧАС.
             pass
             
-        # РќР° СЃР°РјРѕРј РґРµР»Рµ, РЅСѓР¶РЅРѕ Р·Р°РјРµРЅРёС‚СЊ РџР•Р Р’РЈР® РЅРµРІС‹РїРѕР»РЅРµРЅРЅСѓСЋ Р·Р°РґР°С‡Сѓ РЅР° РІС‹Р±СЂР°РЅРЅСѓСЋ, Рё РїРµСЂРµСЃС‡РёС‚Р°С‚СЊ РІСЂРµРјСЏ РґР»СЏ РІСЃРµС….
+        # На самом деле, нужно заменить ПЕРВУЮ невыполненную задачу на выбранную, и пересчитать время для всех.
         first_task = pending_tasks[0]
         db.conn.execute("UPDATE oe_tasks SET name = ? WHERE id = ?", (task_name, first_task['id']))
         pending_tasks[0]['name'] = task_name
@@ -813,18 +861,18 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             end_dt = current_dt + timedelta(minutes=duration)
             end_str = end_dt.strftime('%H:%M')
             
-            db.update_oe_task_times(t['id'], start_str, end_str, today_str) # TODO: РµСЃР»Рё РїРµСЂРµС…РѕРґРёС‚ Р·Р° РїРѕР»РЅРѕС‡СЊ, РјРѕР¶РЅРѕ РјРµРЅСЏС‚СЊ task_date
+            db.update_oe_task_times(t['id'], start_str, end_str, today_str) # TODO: если переходит за полночь, можно менять task_date
             current_dt = end_dt
             
         db.set_oe_paused(chat_id, False)
         
-        # РЈРІРµРґРѕРјР»СЏРµРј РіСЂСѓРїРїСѓ
+        # Уведомляем группу
         chat = db.get_chat(chat_id)
         thread_id = chat.get('cyclic_thread_id')
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
-                text=f"в–¶пёЏ <b>РћРіРЅРµРЅРЅР°СЏ Р­РєСЃРїРµРґРёС†РёСЏ РІРѕР·РѕР±РЅРѕРІР»РµРЅР°!</b>\n\nвљ”пёЏ РўРµРєСѓС‰РµРµ Р·Р°РґР°РЅРёРµ: <b>{task_name}</b>",
+                text=f"▶️ <b>Огненная Экспедиция возобновлена!</b>\n\n⚔️ Текущее задание: <b>{task_name}</b>",
                 parse_mode=ParseMode.HTML,
                 message_thread_id=thread_id
             )
@@ -836,62 +884,62 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
         pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped')]
         if not pending_tasks:
-            await q.edit_message_text("РќР° СЃРµРіРѕРґРЅСЏ РЅРµС‚ Р·Р°РґР°РЅРёР№ РґР»СЏ СѓРґР°Р»РµРЅРёСЏ.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("РќР°Р·Р°Рґ", callback_data="menu|oe_manage")]]))
+            await q.edit_message_text("На сегодня нет заданий для удаления.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
             return
             
-        text = "Р’С‹Р±РµСЂРёС‚Рµ Р·Р°РґР°РЅРёРµ, РєРѕС‚РѕСЂРѕРµ РЅСѓР¶РЅРѕ <b>СѓРґР°Р»РёС‚СЊ (РїСЂРѕРїСѓСЃС‚РёС‚СЊ)</b>. РќР° РµРіРѕ РјРµСЃС‚Рµ Р±СѓРґРµС‚ РѕРєРЅРѕ (РїР°СѓР·Р°)."
+        text = "Выберите задание, которое нужно <b>удалить (пропустить)</b>. На его месте будет окно (пауза)."
         kb = []
         for t in pending_tasks:
-            kb.append([InlineKeyboardButton(f"вќЊ {t['start_time']} - {t['name']}", callback_data=f"oemng|del_confirm|{t['id']}")])
-        kb.append([InlineKeyboardButton("РћС‚РјРµРЅР°", callback_data="menu|oe_manage")])
+            kb.append([InlineKeyboardButton(f"❌ {t['start_time']} - {t['name']}", callback_data=f"oemng|del_confirm|{t['id']}")])
+        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
         
     elif action == "del_confirm":
         task_id = int(parts[2])
         db.delete_oe_task(task_id)
-        await q.edit_message_text("вњ… Р—Р°РґР°РЅРёРµ СѓРґР°Р»РµРЅРѕ.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("РќР°Р·Р°Рґ", callback_data="menu|oe_manage")]]))
+        await q.edit_message_text("✅ Задание удалено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
 
-# в”Ђв”Ђв”Ђ РњРµРЅСЋ В«РџР»Р°РЅ РЅР° РґРµРЅСЊВ» в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Меню «План на день» ────────────────────────────────────────────────────
 
 async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     chat_id = db.get_admin_active_chat(q.from_user.id)
     if not chat_id:
         await q.edit_message_text(
-            "вљ пёЏ РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РіСЂСѓРїРїСѓ.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")]])
+            "⚠️ Сначала выберите группу.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]])
         )
         return
 
-    # РџРѕРєР°Р·С‹РІР°РµРј Р·Р°РїР»Р°РЅРёСЂРѕРІР°РЅРЅС‹Рµ РїР»Р°РЅС‹
+    # Показываем запланированные планы
     todos = db.get_upcoming_todos(chat_id)
-    text = "рџ“… <b>РџР»Р°РЅС‹ РЅР° РґРµРЅСЊ</b>\n\n"
+    text = "📅 <b>Планы на день</b>\n\n"
     if todos:
         for t in todos:
-            text += f"вЏ° <code>{t['publish_time']}</code> ({t['date']}):\n{t['content'][:80]}вЂ¦\n[ID:{t['id']}]\n\n"
+            text += f"⏰ <code>{t['publish_time']}</code> ({t['date']}):\n{t['content'][:80]}…\n[ID:{t['id']}]\n\n"
     else:
-        text += "РќРµС‚ Р·Р°РїР»Р°РЅРёСЂРѕРІР°РЅРЅС‹С… РїР»Р°РЅРѕРІ.\n\n"
+        text += "Нет запланированных планов.\n\n"
 
     ai_hint = ""
     if NVIDIA_API_KEY:
-        ai_hint = "\nрџ’Ў Р’С‹ РјРѕР¶РµС‚Рµ <b>РЅР°РґРёРєС‚РѕРІР°С‚СЊ РіРѕР»РѕСЃРѕРІРѕРµ СЃРѕРѕР±С‰РµРЅРёРµ</b> РёР»Рё РЅР°РїРёСЃР°С‚СЊ С‚РµРєСЃС‚ вЂ” Р±РѕС‚ СЂР°СЃРїРѕР·РЅР°РµС‚ РµРіРѕ Рё СЃРѕР·РґР°СЃС‚ РїР»Р°РЅ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё!"
+        ai_hint = "\n💡 Вы можете <b>надиктовать голосовое сообщение</b> или написать текст — бот распознает его и создаст план автоматически!"
     else:
-        ai_hint = "\nвљ пёЏ AI (Gemini) РЅРµ РЅР°СЃС‚СЂРѕРµРЅ. Р”РѕР±Р°РІСЊС‚Рµ РїРµСЂРµРјРµРЅРЅСѓСЋ NVIDIA_API_KEY РґР»СЏ РіРѕР»РѕСЃРѕРІРѕРіРѕ РІРІРѕРґР°."
+        ai_hint = "\n⚠️ AI (Gemini) не настроен. Добавьте переменную NVIDIA_API_KEY для голосового ввода."
 
     text += ai_hint
 
     kb = [
-        [InlineKeyboardButton("вњЏпёЏ РќР°РїРёСЃР°С‚СЊ РїР»Р°РЅ РІСЂСѓС‡РЅСѓСЋ", callback_data="plan|manual")],
-        [InlineKeyboardButton("рџ—‘ РЈРґР°Р»РёС‚СЊ РїР»Р°РЅ", callback_data="plan|delete_list")] if todos else [],
-        [InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|back")]
+        [InlineKeyboardButton("✏️ Написать план вручную", callback_data="plan|manual")],
+        [InlineKeyboardButton("🗑 Удалить план", callback_data="plan|delete_list")] if todos else [],
+        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]
     ]
-    kb = [row for row in kb if row]  # СѓР±РёСЂР°РµРј РїСѓСЃС‚С‹Рµ СЃС‚СЂРѕРєРё
+    kb = [row for row in kb if row]  # убираем пустые строки
 
     await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
 
 async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """РћР±СЂР°Р±Р°С‚С‹РІР°РµС‚ РєРЅРѕРїРєРё РІ РјРµРЅСЋ РїР»Р°РЅР° РЅР° РґРµРЅСЊ."""
+    """Обрабатывает кнопки в меню плана на день."""
     q = update.callback_query
     await q.answer()
     action = q.data.split("|")[1]
@@ -903,24 +951,24 @@ async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data['plan_chat_id'] = chat_id
         context.user_data['plan_state'] = 'waiting_text'
         await q.edit_message_text(
-            "вњЏпёЏ <b>РЎРѕР·РґР°РЅРёРµ РїР»Р°РЅР° РЅР° РґРµРЅСЊ</b>\n\n"
-            "РќР°РїРёС€РёС‚Рµ С‚РµРєСЃС‚ РїР»Р°РЅР°. Р’С‹ РјРѕР¶РµС‚Рµ РїРёСЃР°С‚СЊ РІ СЃРІРѕР±РѕРґРЅРѕР№ С„РѕСЂРјРµ вЂ” "
-            "Р±РѕС‚ РѕС„РѕСЂРјРёС‚ РµРіРѕ РєСЂР°СЃРёРІРѕ.\n\n"
-            "<i>РР»Рё РЅР°Р¶РјРёС‚Рµ РѕС‚РјРµРЅСѓ, С‡С‚РѕР±С‹ РІРµСЂРЅСѓС‚СЊСЃСЏ.</i>",
+            "✏️ <b>Создание плана на день</b>\n\n"
+            "Напишите текст плана. Вы можете писать в свободной форме — "
+            "бот оформит его красиво.\n\n"
+            "<i>Или нажмите отмену, чтобы вернуться.</i>",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("вќЊ РћС‚РјРµРЅР°", callback_data="menu|daily_plan")]])
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Отмена", callback_data="menu|daily_plan")]])
         )
 
     elif action == "delete_list":
         todos = db.get_upcoming_todos(chat_id)
         if not todos:
-            await q.edit_message_text("РќРµС‚ РїР»Р°РЅРѕРІ РґР»СЏ СѓРґР°Р»РµРЅРёСЏ.")
+            await q.edit_message_text("Нет планов для удаления.")
             return
-        kb = [[InlineKeyboardButton(f"рџ—‘ {t['date']} {t['publish_time']}", callback_data=f"plan|del|{t['id']}")]
+        kb = [[InlineKeyboardButton(f"🗑 {t['date']} {t['publish_time']}", callback_data=f"plan|del|{t['id']}")]
               for t in todos]
-        kb.append([InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|daily_plan")])
+        kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|daily_plan")])
         await q.edit_message_text(
-            "Р’С‹Р±РµСЂРёС‚Рµ РїР»Р°РЅ РґР»СЏ СѓРґР°Р»РµРЅРёСЏ:",
+            "Выберите план для удаления:",
             reply_markup=InlineKeyboardMarkup(kb)
         )
 
@@ -928,17 +976,17 @@ async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         todo_id = int(q.data.split("|")[2])
         db.delete_todo(todo_id)
         await q.edit_message_text(
-            "вњ… РџР»Р°РЅ СѓРґР°Р»С‘РЅ.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ РќР°Р·Р°Рґ", callback_data="menu|daily_plan")]])
+            "✅ План удалён.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|daily_plan")]])
         )
 
     elif action == "confirm":
-        # plan_data|confirm|HH:MM вЂ” РїРѕРґС‚РІРµСЂР¶РґР°РµРј СЃРѕС…СЂР°РЅРµРЅРёРµ
+        # plan_data|confirm|HH:MM — подтверждаем сохранение
         parts = q.data.split("|")
         publish_time = parts[2] if len(parts) > 2 else "08:00"
         plan_text = context.user_data.get('pending_plan_text', '')
         if not plan_text:
-            await q.edit_message_text("вљ пёЏ РўРµРєСЃС‚ РїР»Р°РЅР° РЅРµ РЅР°Р№РґРµРЅ. РџРѕРїСЂРѕР±СѓР№С‚Рµ Р·Р°РЅРѕРІРѕ.")
+            await q.edit_message_text("⚠️ Текст плана не найден. Попробуйте заново.")
             return
 
         tz = get_chat_tz(chat_id)
@@ -950,16 +998,16 @@ async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data.pop('plan_state', None)
 
         await q.edit_message_text(
-            f"вњ… <b>РџР»Р°РЅ СЃРѕС…СЂР°РЅС‘РЅ!</b>\nРћРЅ Р±СѓРґРµС‚ РѕРїСѓР±Р»РёРєРѕРІР°РЅ РІ <code>{publish_time}</code>.\n\n"
-            f"РџСЂРµРґРїСЂРѕСЃРјРѕС‚СЂ:\n{plan_text_final[:300]}вЂ¦",
+            f"✅ <b>План сохранён!</b>\nОн будет опубликован в <code>{publish_time}</code>.\n\n"
+            f"Предпросмотр:\n{plan_text_final[:300]}…",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ Р’ РјРµРЅСЋ", callback_data="menu|daily_plan")]])
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
         )
 
     elif action == "send_now":
         plan_text = context.user_data.get('pending_plan_text', '')
         if not plan_text:
-            await q.edit_message_text("вљ пёЏ РўРµРєСЃС‚ РїР»Р°РЅР° РЅРµ РЅР°Р№РґРµРЅ.")
+            await q.edit_message_text("⚠️ Текст плана не найден.")
             return
 
         tz = get_chat_tz(chat_id)
@@ -972,49 +1020,49 @@ async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
-                text=f"рџ“‹ <b>РџР›РђРќ РќРђ Р”Р•РќР¬</b>\n\n{plan_text_final}",
+                text=f"📋 <b>ПЛАН НА ДЕНЬ</b>\n\n{plan_text_final}",
                 parse_mode=ParseMode.HTML,
                 message_thread_id=thread_id
             )
             context.user_data.pop('pending_plan_text', None)
             context.user_data.pop('plan_state', None)
             await q.edit_message_text(
-                "вњ… <b>РџР»Р°РЅ РѕРїСѓР±Р»РёРєРѕРІР°РЅ РІ РіСЂСѓРїРїСѓ!</b>",
+                "✅ <b>План опубликован в группу!</b>",
                 parse_mode=ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ Р’ РјРµРЅСЋ", callback_data="menu|daily_plan")]])
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
             )
         except Exception as e:
             await q.edit_message_text(
-                f"вљ пёЏ РћС€РёР±РєР° РїСѓР±Р»РёРєР°С†РёРё: {e}\n\nРџСЂРѕРІРµСЂСЊС‚Рµ, С‡С‚Рѕ Р±РѕС‚ вЂ” Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂ РіСЂСѓРїРїС‹.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("рџ”™ Р’ РјРµРЅСЋ", callback_data="menu|daily_plan")]])
+                f"⚠️ Ошибка публикации: {e}\n\nПроверьте, что бот — администратор группы.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
             )
 
 
 async def _save_plan_and_confirm(update_or_query, context, plan_text: str, publish_time: str):
-    """РџРѕРєР°Р·С‹РІР°РµС‚ РїСЂРµРІСЊСЋ РїР»Р°РЅР° Рё РєРЅРѕРїРєРё 'РћС‚РїСЂР°РІРёС‚СЊ СЃРµР№С‡Р°СЃ' / 'Р—Р°РїР»Р°РЅРёСЂРѕРІР°С‚СЊ'."""
+    """Показывает превью плана и кнопки 'Отправить сейчас' / 'Запланировать'."""
     context.user_data['pending_plan_text'] = plan_text
     context.user_data['plan_state'] = 'confirming'
 
-    preview = plan_text[:400] + ("вЂ¦" if len(plan_text) > 400 else "")
+    preview = plan_text[:400] + ("…" if len(plan_text) > 400 else "")
     text = (
-        f"рџ“‹ <b>РџСЂРµРґРїСЂРѕСЃРјРѕС‚СЂ РїР»Р°РЅР°:</b>\n\n{preview}\n\n"
-        f"Р§С‚Рѕ СЃРґРµР»Р°С‚СЊ СЃ СЌС‚РёРј РїР»Р°РЅРѕРј?"
+        f"📋 <b>Предпросмотр плана:</b>\n\n{preview}\n\n"
+        f"Что сделать с этим планом?"
     )
     kb = [
-        [InlineKeyboardButton("рџ“¤ РћС‚РїСЂР°РІРёС‚СЊ СЃРµР№С‡Р°СЃ", callback_data="plan|send_now")],
-        [InlineKeyboardButton(f"вЏ° Р—Р°РїР»Р°РЅРёСЂРѕРІР°С‚СЊ РЅР° {publish_time}", callback_data=f"plan|confirm|{publish_time}")],
-        [InlineKeyboardButton("вќЊ РћС‚РјРµРЅР°", callback_data="menu|daily_plan")]
+        [InlineKeyboardButton("📤 Отправить сейчас", callback_data="plan|send_now")],
+        [InlineKeyboardButton(f"⏰ Запланировать на {publish_time}", callback_data=f"plan|confirm|{publish_time}")],
+        [InlineKeyboardButton("❌ Отмена", callback_data="menu|daily_plan")]
     ]
     markup = InlineKeyboardMarkup(kb)
 
     if isinstance(update_or_query, Update):
         await update_or_query.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     else:
-        # СЌС‚Рѕ callback_query
+        # это callback_query
         await update_or_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
-# в”Ђв”Ђв”Ђ РћР±СЂР°Р±РѕС‚С‡РёРє С‚РµРєСЃС‚РѕРІС‹С… Рё РіРѕР»РѕСЃРѕРІС‹С… СЃРѕРѕР±С‰РµРЅРёР№ РѕС‚ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРІ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Обработчик текстовых и голосовых сообщений от администраторов ───────────
 
 async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != Chat.PRIVATE:
@@ -1032,7 +1080,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not NVIDIA_API_KEY:
         return
 
-    thinking_msg = await update.message.reply_text("рџ¤– РђРЅР°Р»РёР·РёСЂСѓСЋвЂ¦")
+    thinking_msg = await update.message.reply_text("🤖 Анализирую…")
     try:
         from ai_handler import analyze_intent
         chat_id = db.get_admin_active_chat(update.effective_user.id)
@@ -1041,7 +1089,7 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         intent_data = await analyze_intent(text, today_str)
         await _handle_intent(update, context, intent_data, text, thinking_msg, chat_id)
     except Exception as e:
-        await thinking_msg.edit_text(f"вљ пёЏ РћС€РёР±РєР° AI: {e}")
+        await thinking_msg.edit_text(f"⚠️ Ошибка AI: {e}")
 
 
 async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1052,13 +1100,13 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if not NVIDIA_API_KEY:
         await update.message.reply_text(
-            "вљ пёЏ Р“РѕР»РѕСЃРѕРІС‹Рµ СЃРѕРѕР±С‰РµРЅРёСЏ РЅРµРґРѕСЃС‚СѓРїРЅС‹ вЂ” AI (Gemini) РЅРµ РЅР°СЃС‚СЂРѕРµРЅ.\n"
-            "Р”РѕР±Р°РІСЊС‚Рµ РїРµСЂРµРјРµРЅРЅСѓСЋ <code>NVIDIA_API_KEY</code> РЅР° Railway.",
+            "⚠️ Голосовые сообщения недоступны — AI (Gemini) не настроен.\n"
+            "Добавьте переменную <code>NVIDIA_API_KEY</code> на Railway.",
             parse_mode=ParseMode.HTML
         )
         return
 
-    thinking_msg = await update.message.reply_text("рџЋ™ Р Р°СЃРїРѕР·РЅР°СЋ РіРѕР»РѕСЃРѕРІРѕРµвЂ¦")
+    thinking_msg = await update.message.reply_text("🎙 Распознаю голосовое…")
     try:
         voice = update.message.voice
         file = await context.bot.get_file(voice.file_id)
@@ -1066,7 +1114,7 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         from ai_handler import transcribe_voice, analyze_intent
         transcript = await transcribe_voice(file.file_path)
         await thinking_msg.edit_text(
-            f"рџ“ќ Р Р°СЃРїРѕР·РЅР°РЅРѕ: <i>{transcript}</i>\n\nрџ¤– РђРЅР°Р»РёР·РёСЂСѓСЋвЂ¦",
+            f"📝 Распознано: <i>{transcript}</i>\n\n🤖 Анализирую…",
             parse_mode=ParseMode.HTML
         )
         chat_id = db.get_admin_active_chat(update.effective_user.id)
@@ -1076,22 +1124,22 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _handle_intent(update, context, intent_data, transcript, thinking_msg, chat_id)
     except Exception as e:
         logger.error(f"[Voice] {e}")
-        await thinking_msg.edit_text(f"вљ пёЏ РћС€РёР±РєР°: {e}")
+        await thinking_msg.edit_text(f"⚠️ Ошибка: {e}")
 
 
 async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
                          intent_data: dict, original_text: str,
                          thinking_msg, chat_id: int):
-    """Р¦РµРЅС‚СЂР°Р»СЊРЅС‹Р№ РґРёСЃРїРµС‚С‡РµСЂ РЅР°РјРµСЂРµРЅРёР№ AI."""
+    """Центральный диспетчер намерений AI."""
     intent = intent_data.get('intent', 'unknown')
-    DAY_NAMES_SHORT = ['РџРЅ', 'Р’С‚', 'РЎСЂ', 'Р§С‚', 'РџС‚', 'РЎР±', 'Р’СЃ']
+    DAY_NAMES_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 
-    # в”Ђв”Ђ Р Р°Р·РѕРІРѕРµ СЃРѕР±С‹С‚РёРµ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+    # ── Разовое событие ─────────────────────────────────────────────
     if intent == 'add_event':
         if not chat_id:
-            await thinking_msg.edit_text("вљ пёЏ РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РіСЂСѓРїРїСѓ РІ РјРµРЅСЋ /start.")
+            await thinking_msg.edit_text("⚠️ Сначала выберите группу в меню /start.")
             return
-        name = intent_data.get('name', 'РќРµРёР·РІРµСЃС‚РЅРѕРµ СЃРѕР±С‹С‚РёРµ')
+        name = intent_data.get('name', 'Неизвестное событие')
         date_str = intent_data.get('date', '')
         time_str = intent_data.get('time', '12:00')
         notify_a = intent_data.get('notify_admins', '30,15,5')
@@ -1099,30 +1147,30 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
         if not date_str:
             await thinking_msg.edit_text(
-                f"вќ“ РќРµ РїРѕРЅСЏР» РґР°С‚Сѓ. РЈС‚РѕС‡РЅРёС‚Рµ: \"РџРѕСЃС‚Р°РІСЊ {name} <b>Р·Р°РІС‚СЂР°</b> РІ 15:00\"",
+                f"❓ Не понял дату. Уточните: \"Поставь {name} <b>завтра</b> в 15:00\"",
                 parse_mode=ParseMode.HTML
             )
             return
 
         task_id = db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p)
         await thinking_msg.edit_text(
-            f"вњ… <b>РЎРѕР±С‹С‚РёРµ РґРѕР±Р°РІР»РµРЅРѕ!</b>\n\n"
-            f"рџ”Ґ <b>{name}</b>\n"
-            f"рџ“… {date_str} РІ <code>{time_str}</code>\n"
-            f"рџ”” РЈРІРµРґРѕРјР»РµРЅРёСЏ Р°РґРјРёРЅР°Рј: Р·Р° {notify_a} РјРёРЅСѓС‚ РґРѕ СЃС‚Р°СЂС‚Р°",
+            f"✅ <b>Событие добавлено!</b>\n\n"
+            f"🔥 <b>{name}</b>\n"
+            f"📅 {date_str} в <code>{time_str}</code>\n"
+            f"🔔 Уведомления админам: за {notify_a} минут до старта",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("рџ“‹ РЎРїРёСЃРѕРє Р·Р°РґР°РЅРёР№", callback_data="menu|list_tasks")],
-                [InlineKeyboardButton("рџЏ  Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ", callback_data="menu|back")]
+                [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
+                [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
             ])
         )
 
-    # в”Ђв”Ђ Р¦РёРєР»РёС‡РЅРѕРµ Р·Р°РґР°РЅРёРµ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+    # ── Цикличное задание ─────────────────────────────────────────
     elif intent == 'add_cyclic':
         if not chat_id:
-            await thinking_msg.edit_text("вљ пёЏ РЎРЅР°С‡Р°Р»Р° РІС‹Р±РµСЂРёС‚Рµ РіСЂСѓРїРїСѓ РІ РјРµРЅСЋ /start.")
+            await thinking_msg.edit_text("⚠️ Сначала выберите группу в меню /start.")
             return
-        name = intent_data.get('name', 'РќРµРёР·РІРµСЃС‚РЅРѕРµ Р·Р°РґР°РЅРёРµ')
+        name = intent_data.get('name', 'Неизвестное задание')
         day = intent_data.get('day_of_week', 0)
         start_t = intent_data.get('start_time', '12:00')
         end_t = intent_data.get('end_time', '14:30')
@@ -1130,74 +1178,74 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
         db.add_cyclic_task(chat_id, day, name, start_t, end_t)
         day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
         await thinking_msg.edit_text(
-            f"вњ… <b>Р РµРіСѓР»СЏСЂРЅРѕРµ Р·Р°РґР°РЅРёРµ РґРѕР±Р°РІР»РµРЅРѕ!</b>\n\n"
-            f"вљ”пёЏ <b>{name}</b>\n"
-            f"рџ“… РљР°Р¶РґС‹Р№ <b>{day_name}</b>\n"
-            f"вЏ° <code>{start_t} вЂ“ {end_t}</code>",
+            f"✅ <b>Регулярное задание добавлено!</b>\n\n"
+            f"⚔️ <b>{name}</b>\n"
+            f"📅 Каждый <b>{day_name}</b>\n"
+            f"⏰ <code>{start_t} – {end_t}</code>",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("рџ“‹ РЎРїРёСЃРѕРє Р·Р°РґР°РЅРёР№", callback_data="menu|list_tasks")],
-                [InlineKeyboardButton("рџЏ  Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ", callback_data="menu|back")]
+                [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
+                [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
             ])
         )
 
-    # в”Ђв”Ђ РџР»Р°РЅ РЅР° РґРµРЅСЊ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+    # ── План на день ────────────────────────────────────────────────
     elif intent == 'daily_plan':
         publish_time = intent_data.get('publish_time') or '08:00'
         plan_text = intent_data.get('content') or original_text
         await thinking_msg.delete()
         await _save_plan_and_confirm(update, context, plan_text, publish_time)
 
-    # в”Ђв”Ђ РќРµРїРѕРЅСЏС‚РЅРѕ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+    # ── Непонятно ─────────────────────────────────────────────────
     else:
         await thinking_msg.edit_text(
-            "рџ¤– РќРµ РїРѕРЅСЏР» Р·Р°РїСЂРѕСЃ. РџСЂРёРјРµСЂС‹ Р±С‹СЃС‚СЂС‹С… РєРѕРјР°РЅРґ:\n\n"
-            'вЂў <i>"РџРѕСЃС‚Р°РІСЊ Р‘Р°С€РЅРё Р·Р°РІС‚СЂР° РІ 15:00"</i>\n'
-            'вЂў <i>"Р”РѕР±Р°РІСЊ Р—РѕР»РѕС‚Рѕ РєР°Р¶РґСѓСЋ СЃСЂРµРґСѓ СЃ 20:00 РґРѕ 22:30"</i>\n'
-            'вЂў <i>"РџР»Р°РЅ РЅР° РґРµРЅСЊ: 1. РўРёС‚Р°РЅС‹, 2. РЎС‚СЂР°Р¶Рё, 3. Р‘Р°С€РЅРё"</i>',
+            "🤖 Не понял запрос. Примеры быстрых команд:\n\n"
+            '• <i>"Поставь Башни завтра в 15:00"</i>\n'
+            '• <i>"Добавь Золото каждую среду с 20:00 до 22:30"</i>\n'
+            '• <i>"План на день: 1. Титаны, 2. Стражи, 3. Башни"</i>',
             parse_mode=ParseMode.HTML
         )
 
 
 async def _process_plan_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
-    """РћР±СЂР°Р±Р°С‚С‹РІР°РµС‚ С‚РµРєСЃС‚ РїР»Р°РЅР° (РІРІРµРґС‘РЅРЅС‹Р№ РІСЂСѓС‡РЅСѓСЋ РёР»Рё РёР· РіРѕР»РѕСЃР°)."""
+    """Обрабатывает текст плана (введённый вручную или из голоса)."""
     context.user_data['plan_state'] = 'processing'
 
     if NVIDIA_API_KEY:
-        thinking_msg = await update.message.reply_text("рџ¤– РћС„РѕСЂРјР»СЏСЋ РїР»Р°РЅвЂ¦")
+        thinking_msg = await update.message.reply_text("🤖 Оформляю план…")
         try:
             chat_id = context.user_data.get('plan_chat_id')
             chat_row = db.get_chat(chat_id) if chat_id else None
-            chat_title = chat_row['chat_title'] if chat_row else "Р°Р»СЊСЏРЅСЃР°"
+            chat_title = chat_row['chat_title'] if chat_row else "альянса"
             from ai_handler import generate_daily_plan
             plan_text = await generate_daily_plan(text, chat_title)
             await thinking_msg.delete()
         except Exception as e:
             plan_text = text
-            await thinking_msg.edit_text(f"вљ пёЏ AI РЅРµРґРѕСЃС‚СѓРїРµРЅ, СЃРѕС…СЂР°РЅСЏРµРј РєР°Рє РµСЃС‚СЊ: {e}")
+            await thinking_msg.edit_text(f"⚠️ AI недоступен, сохраняем как есть: {e}")
     else:
         plan_text = text
 
     await _save_plan_and_confirm(update, context, plan_text, "08:00")
 
 
-# в”Ђв”Ђв”Ђ РРЅРёС†РёР°Р»РёР·Р°С†РёСЏ в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Инициализация ────────────────────────────────────────────────────────────
 
 async def post_init(application: Application):
-    # РђРІС‚РѕРјР°С‚РёС‡РµСЃРєРё СѓСЃС‚Р°РЅР°РІР»РёРІР°РµРј СЃРїРёСЃРѕРє РєРѕРјР°РЅРґ РґР»СЏ РєРЅРѕРїРєРё Menu (СѓРґР°Р»СЏСЏ СЃС‚Р°СЂС‹Рµ)
+    # Автоматически устанавливаем список команд для кнопки Menu (удаляя старые)
     from telegram import BotCommand
     commands = [
-        BotCommand("start", "Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ (РґР»СЏ Р°РґРјРёРЅРѕРІ)"),
-        BotCommand("schedule", "Р Р°СЃРїРёСЃР°РЅРёРµ РЅР° СЃРµРіРѕРґРЅСЏ"),
-        BotCommand("week", "Р Р°СЃРїРёСЃР°РЅРёРµ РЅР° РЅРµРґРµР»СЋ"),
-        BotCommand("setchat", "РџРѕРґРєР»СЋС‡РёС‚СЊ РіСЂСѓРїРїСѓ Рє Р±РѕС‚Сѓ"),
-        BotCommand("set_oe_topic", "РўРµРјР° РґР»СЏ РћР­ (РІРЅСѓС‚СЂРё С‚РѕРїРёРєР°)"),
-        BotCommand("set_event_topic", "РўРµРјР° РґР»СЏ СЃРѕР±С‹С‚РёР№ (РІРЅСѓС‚СЂРё С‚РѕРїРёРєР°)")
+        BotCommand("start", "Главное меню (для админов)"),
+        BotCommand("schedule", "Расписание на сегодня"),
+        BotCommand("week", "Расписание на неделю"),
+        BotCommand("setchat", "Подключить группу к боту"),
+        BotCommand("set_oe_topic", "Тема для ОЭ (внутри топика)"),
+        BotCommand("set_event_topic", "Тема для событий (внутри топика)")
     ]
     await application.bot.set_my_commands(commands)
-    logger.info("РљРѕРјР°РЅРґС‹ Р±РѕС‚Р° СѓСЃРїРµС€РЅРѕ РѕР±РЅРѕРІР»РµРЅС‹.")
+    logger.info("Команды бота успешно обновлены.")
 
-# в”Ђв”Ђв”Ђ РўРѕС‡РєР° РІС…РѕРґР° в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+# ─── Точка входа ─────────────────────────────────────────────────────────────
 
 def main():
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
@@ -1214,8 +1262,15 @@ def main():
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
-    
-    # РћР±СЂР°Р±РѕС‚С‡РёРє AI: РіРѕР»РѕСЃРѕРІС‹Рµ РѕС‚ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂРѕРІ РІ Р»РёС‡РєРµ (РіРѕР»РѕСЃ РЅРµ РїРµСЂРµС…РІР°С‚С‹РІР°РµС‚СЃСЏ ConvHandler)
+    # Кнопки постоянной клавиатуры (обрабатываются до ConvHandler, чтобы не пропустить)
+    _kb_texts = ["🎮 Меню", "📅 План на день", "📋 Задания", "📊 Расписание", "⚡ Быстрая задача"]
+    import re as _re
+    _kb_pattern = "^(" + "|".join(_re.escape(t) for t in _kb_texts) + ")$"
+    app.add_handler(MessageHandler(
+        filters.Regex(_kb_pattern) & filters.ChatType.PRIVATE,
+        handle_reply_kb_buttons
+    ))
+    # Голосовые от администраторов в личке
     app.add_handler(MessageHandler(filters.VOICE & filters.ChatType.PRIVATE, handle_admin_voice))
     
     oe_conv = ConversationHandler(
@@ -1265,8 +1320,8 @@ def main():
         
     app.job_queue.run_repeating(scheduler_job, interval=30, first=5)
     
-    # AI С‚РµРєСЃС‚РѕРІС‹Р№ РѕР±СЂР°Р±РѕС‚С‡РёРє РІ РіСЂСѓРїРїРµ 1 вЂ” РџРћРЎР›Р• ConversationHandler'РѕРІ,
-    # С‡С‚РѕР±С‹ РЅРµ РїРµСЂРµС…РІР°С‚С‹РІР°С‚СЊ РІРІРѕРґ РґРёР°Р»РѕРіРѕРІ (РѕРЅРё РІ РіСЂСѓРїРїРµ 0)
+    # AI текстовый обработчик в группе 1 — ПОСЛЕ ConversationHandler'ов,
+    # чтобы не перехватывать ввод диалогов (они в группе 0)
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, handle_admin_text),
         group=1
