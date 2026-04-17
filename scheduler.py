@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytz
 
 from database import Database
-from config import DEFAULT_TZ
+from config import TIMEZONE
 
 logger = logging.getLogger(__name__)
 db = Database()
