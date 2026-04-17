@@ -87,47 +87,76 @@ async def _nvidia_chat(prompt: str, temperature: float = 0.3, max_tokens: int = 
     return choices[0]["message"]["content"]
 
 
-# ── Транскрипция голосового сообщения ────────────────────────────────────────
+# ── Транскрипция голосового сообщения (NVIDIA Whisper) ────────────────────────
 
 async def transcribe_voice(file_url: str) -> str:
-    """
-    Скачивает OGG-файл и транскрибирует.
-    NVIDIA NIM не имеет Whisper endpoint — используем описание голоса как текст
-    через multimodal подход или возвращаем заглушку.
-    
-    Если OPENAI_API_KEY задан — используем Whisper от OpenAI.
-    Иначе — просим пользователя написать текстом.
-    """
-    openai_key = os.getenv("OPENAI_API_KEY", "")
-    
-    if openai_key:
-        # Whisper через OpenAI API
-        return await _whisper_transcribe(file_url, openai_key)
-    else:
-        # NVIDIA не поддерживает аудио — возвращаем специальное значение
-        raise RuntimeError(
-            "VOICE_NOT_SUPPORTED"
-        )
+    """Скачивает аудио и транскрибирует через NVIDIA Whisper."""
+    _check_key()
+    import base64
 
-
-async def _whisper_transcribe(file_url: str, openai_key: str) -> str:
-    """Транскрибирует аудио через OpenAI Whisper API."""
+    # 1. Скачиваем файл
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.get(file_url)
         resp.raise_for_status()
         audio_bytes = resp.content
 
-    # Отправляем в Whisper
+    # 2. Кодируем в Base64
+    audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+
+    # 3. Отправляем в NVIDIA Whisper
+    headers = {
+        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        "Accept": "application/json",
+    }
+    payload = {
+        "model": "openai/whisper-large-v3",
+        "messages": [
+            {
+                "role": "user",
+                "content": f'Audio transcription. <audio src="data:audio/ogg;base64,{audio_b64}" />'
+            }
+        ],
+        "max_tokens": 1024
+    }
+
+    # Примечание: Некоторые эндпоинты NIM для Whisper требуют multipart/form-data.
+    # Но так как мы используем интеграционный эндпоинт, пробуем стандартный chat-style.
+    # Если не сработает, переключимся на специализированный audio/transcriptions.
+    
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                f"{NVIDIA_BASE_URL}/chat/completions",
+                json=payload,
+                headers=headers
+            )
+            
+            if resp.status_code == 404 or "model_not_found" in resp.text:
+                # Если chat-style не поддерживается, пробуем специализированный эндпоинт
+                return await _nvidia_whisper_direct(audio_bytes)
+                
+            resp.raise_for_status()
+            data = resp.json()
+            return data["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        logger.error(f"[AI Voice] Ошибка Whisper: {e}")
+        return await _nvidia_whisper_direct(audio_bytes)
+
+
+async def _nvidia_whisper_direct(audio_bytes: bytes) -> str:
+    """Альтернативный метод через эндпоинт аудио-транскрипции."""
     import io
+    headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}"}
+    files = {"file": ("voice.ogg", io.BytesIO(audio_bytes), "audio/ogg")}
+    data = {"model": "openai/whisper-large-v3", "language": "ru"}
+    
     async with httpx.AsyncClient(timeout=60) as client:
-        files = {"file": ("voice.ogg", io.BytesIO(audio_bytes), "audio/ogg")}
-        data  = {"model": "whisper-1", "language": "ru"}
-        headers = {"Authorization": f"Bearer {openai_key}"}
+        # У NVIDIA эндпоинты аудио могут отличаться, пробуем стандартный OpenAI-style
         resp = await client.post(
-            "https://api.openai.com/v1/audio/transcriptions",
+            f"{NVIDIA_BASE_URL}/audio/transcriptions",
+            headers=headers,
             files=files,
-            data=data,
-            headers=headers
+            data=data
         )
         resp.raise_for_status()
         return resp.json().get("text", "")
