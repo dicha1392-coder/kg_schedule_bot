@@ -95,6 +95,19 @@ class Database:
         try:
             self.conn.execute("ALTER TABLE chats ADD COLUMN oe_paused INTEGER DEFAULT 0")
         except sqlite3.OperationalError: pass
+        # Трекинг админа, взявшего / поставившего задание
+        try:
+            self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN taken_by_id INTEGER")
+        except sqlite3.OperationalError: pass
+        try:
+            self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN taken_by_name TEXT")
+        except sqlite3.OperationalError: pass
+        try:
+            self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN done_by_id INTEGER")
+        except sqlite3.OperationalError: pass
+        try:
+            self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN done_by_name TEXT")
+        except sqlite3.OperationalError: pass
         self.conn.commit()
 
     # ── Задания Цикличные (tasks) ─────────────────────────────────────────────
@@ -247,11 +260,25 @@ class Database:
         row = self.conn.execute("SELECT * FROM pending_confirmations WHERE id=?", (conf_id,)).fetchone()
         return dict(row) if row else None
 
-    def update_confirmation_status(self, conf_id: int, status: str):
-        self.conn.execute(
-            "UPDATE pending_confirmations SET status=? WHERE id=?",
-            (status, conf_id)
-        )
+    def update_confirmation_status(
+        self, conf_id: int, status: str,
+        admin_id: int = None, admin_name: str = None
+    ):
+        if status == 'taken' and admin_id:
+            self.conn.execute(
+                "UPDATE pending_confirmations SET status=?, taken_by_id=?, taken_by_name=? WHERE id=?",
+                (status, admin_id, admin_name, conf_id)
+            )
+        elif status == 'completed' and admin_id:
+            self.conn.execute(
+                "UPDATE pending_confirmations SET status=?, done_by_id=?, done_by_name=? WHERE id=?",
+                (status, admin_id, admin_name, conf_id)
+            )
+        else:
+            self.conn.execute(
+                "UPDATE pending_confirmations SET status=? WHERE id=?",
+                (status, conf_id)
+            )
         self.conn.commit()
 
     def get_pending_confirmations_for_task(self, task_type: str, task_id: int, trigger_time: str) -> Optional[dict]:
