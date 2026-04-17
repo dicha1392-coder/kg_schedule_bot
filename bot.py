@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import json
+import os
 from datetime import datetime, date, timedelta
 from typing import Optional
 
@@ -14,6 +15,9 @@ from telegram.ext import (
 
 from database import Database
 from config import BOT_TOKEN, TIMEZONE, SUPERADMIN_IDS
+
+# Ключ Gemini (опционально, для AI-функций)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -111,12 +115,14 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c = db.get_chat(active_chat_id)
         if c: active_label = c['chat_title']
 
+    ai_badge = " 🤖" if GEMINI_API_KEY else ""
     kb = [
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
         [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
         [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
         [InlineKeyboardButton("🛡 Настроить Огненную Экспедицию (ОЭ)", callback_data="start_oe_setup")],
         [InlineKeyboardButton("⚙️ Управление ОЭ (Расписание/Пауза)", callback_data="menu|oe_manage")],
+        [InlineKeyboardButton(f"📅 План на день{ai_badge}", callback_data="menu|daily_plan")],
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
         [InlineKeyboardButton("📖 Инструкция по настройке", callback_data="menu|instruction")],
     ]
@@ -146,6 +152,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _show_list_tasks(update, context)
     elif action == "oe_manage":
         await _show_oe_manage(update, context)
+    elif action == "daily_plan":
+        await _show_daily_plan_menu(update, context)
     elif action == "instruction":
         await _show_instruction(update, context)
 
@@ -252,7 +260,8 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
                 message_thread_id=thread_id
             )
         except Exception as e:
-            logger.error(f"Не удалось отправить сообщение в группу: {e}")
+            logger.error(f"Не удалось отправить сообщение в группу {chat_id}: {e}")
+            await q.message.reply_text(f"⚠️ Ошибка: не удалось отправить публичное уведомление в группу. Проверьте права бота (он должен быть администратором) и настройки тем.\nТекст ошибки: {e}")
 
     elif action == "admin_finish_event":
         task_id = conf['task_id']
@@ -653,7 +662,10 @@ async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     chat_id = db.get_admin_active_chat(q.from_user.id)
-    if not chat_id: return
+    if not chat_id:
+        if q:
+            await q.edit_message_text("⚠️ Сначала выберите группу в меню: <b>«🔄 Выбрать группу»</b>.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]))
+        return
     
     tz = get_chat_tz(chat_id)
     now = datetime.now(tz)
@@ -686,7 +698,10 @@ async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
     
     if update.callback_query:
-        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        try:
+            await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        except Exception:
+            pass # Игнорируем BadRequest (Message is not modified)
     else:
         await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
@@ -792,6 +807,293 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         db.delete_oe_task(task_id)
         await q.edit_message_text("✅ Задание удалено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
 
+# ─── Меню «План на день» ────────────────────────────────────────────────────
+
+async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    chat_id = db.get_admin_active_chat(q.from_user.id)
+    if not chat_id:
+        await q.edit_message_text(
+            "⚠️ Сначала выберите группу.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]])
+        )
+        return
+
+    # Показываем запланированные планы
+    todos = db.get_upcoming_todos(chat_id)
+    text = "📅 <b>Планы на день</b>\n\n"
+    if todos:
+        for t in todos:
+            text += f"⏰ <code>{t['publish_time']}</code> ({t['date']}):\n{t['content'][:80]}…\n[ID:{t['id']}]\n\n"
+    else:
+        text += "Нет запланированных планов.\n\n"
+
+    ai_hint = ""
+    if GEMINI_API_KEY:
+        ai_hint = "\n💡 Вы можете <b>надиктовать голосовое сообщение</b> или написать текст — бот распознает его и создаст план автоматически!"
+    else:
+        ai_hint = "\n⚠️ AI (Gemini) не настроен. Добавьте переменную GEMINI_API_KEY для голосового ввода."
+
+    text += ai_hint
+
+    kb = [
+        [InlineKeyboardButton("✏️ Написать план вручную", callback_data="plan|manual")],
+        [InlineKeyboardButton("🗑 Удалить план", callback_data="plan|delete_list")] if todos else [],
+        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]
+    ]
+    kb = [row for row in kb if row]  # убираем пустые строки
+
+    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обрабатывает кнопки в меню плана на день."""
+    q = update.callback_query
+    await q.answer()
+    action = q.data.split("|")[1]
+    chat_id = db.get_admin_active_chat(q.from_user.id)
+    if not chat_id:
+        return
+
+    if action == "manual":
+        context.user_data['plan_chat_id'] = chat_id
+        context.user_data['plan_state'] = 'waiting_text'
+        await q.edit_message_text(
+            "✏️ <b>Создание плана на день</b>\n\n"
+            "Напишите текст плана. Вы можете писать в свободной форме — "
+            "бот оформит его красиво.\n\n"
+            "<i>Или нажмите отмену, чтобы вернуться.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Отмена", callback_data="menu|daily_plan")]])
+        )
+
+    elif action == "delete_list":
+        todos = db.get_upcoming_todos(chat_id)
+        if not todos:
+            await q.edit_message_text("Нет планов для удаления.")
+            return
+        kb = [[InlineKeyboardButton(f"🗑 {t['date']} {t['publish_time']}", callback_data=f"plan|del|{t['id']}")]
+              for t in todos]
+        kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|daily_plan")])
+        await q.edit_message_text(
+            "Выберите план для удаления:",
+            reply_markup=InlineKeyboardMarkup(kb)
+        )
+
+    elif action == "del":
+        todo_id = int(q.data.split("|")[2])
+        db.delete_todo(todo_id)
+        await q.edit_message_text(
+            "✅ План удалён.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|daily_plan")]])
+        )
+
+    elif action == "confirm":
+        # plan_data|confirm|HH:MM — подтверждаем сохранение
+        parts = q.data.split("|")
+        publish_time = parts[2] if len(parts) > 2 else "08:00"
+        plan_text = context.user_data.get('pending_plan_text', '')
+        if not plan_text:
+            await q.edit_message_text("⚠️ Текст плана не найден. Попробуйте заново.")
+            return
+
+        tz = get_chat_tz(chat_id)
+        today = datetime.now(tz).strftime("%d.%m.%Y")
+        plan_text_final = plan_text.replace("{date}", today)
+
+        db.add_todo(chat_id, today, publish_time, plan_text_final)
+        context.user_data.pop('pending_plan_text', None)
+        context.user_data.pop('plan_state', None)
+
+        await q.edit_message_text(
+            f"✅ <b>План сохранён!</b>\nОн будет опубликован в <code>{publish_time}</code>.\n\n"
+            f"Предпросмотр:\n{plan_text_final[:300]}…",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
+        )
+
+    elif action == "send_now":
+        plan_text = context.user_data.get('pending_plan_text', '')
+        if not plan_text:
+            await q.edit_message_text("⚠️ Текст плана не найден.")
+            return
+
+        tz = get_chat_tz(chat_id)
+        today = datetime.now(tz).strftime("%d.%m.%Y")
+        plan_text_final = plan_text.replace("{date}", today)
+
+        chat_row = db.get_chat(chat_id)
+        thread_id = chat_row.get('cyclic_thread_id') if chat_row else None
+
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"📋 <b>ПЛАН НА ДЕНЬ</b>\n\n{plan_text_final}",
+                parse_mode=ParseMode.HTML,
+                message_thread_id=thread_id
+            )
+            context.user_data.pop('pending_plan_text', None)
+            context.user_data.pop('plan_state', None)
+            await q.edit_message_text(
+                "✅ <b>План опубликован в группу!</b>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
+            )
+        except Exception as e:
+            await q.edit_message_text(
+                f"⚠️ Ошибка публикации: {e}\n\nПроверьте, что бот — администратор группы.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 В меню", callback_data="menu|daily_plan")]])
+            )
+
+
+async def _save_plan_and_confirm(update_or_query, context, plan_text: str, publish_time: str):
+    """Показывает превью плана и кнопки 'Отправить сейчас' / 'Запланировать'."""
+    context.user_data['pending_plan_text'] = plan_text
+    context.user_data['plan_state'] = 'confirming'
+
+    preview = plan_text[:400] + ("…" if len(plan_text) > 400 else "")
+    text = (
+        f"📋 <b>Предпросмотр плана:</b>\n\n{preview}\n\n"
+        f"Что сделать с этим планом?"
+    )
+    kb = [
+        [InlineKeyboardButton("📤 Отправить сейчас", callback_data="plan|send_now")],
+        [InlineKeyboardButton(f"⏰ Запланировать на {publish_time}", callback_data=f"plan|confirm|{publish_time}")],
+        [InlineKeyboardButton("❌ Отмена", callback_data="menu|daily_plan")]
+    ]
+    markup = InlineKeyboardMarkup(kb)
+
+    if isinstance(update_or_query, Update):
+        await update_or_query.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        # это callback_query
+        await update_or_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+# ─── Обработчик текстовых и голосовых сообщений от администраторов ───────────
+
+async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Перехватывает текстовые сообщения в личке от администраторов.
+    Если они в режиме 'waiting_text' (после нажатия «Написать план») — обрабатываем.
+    Иначе — пробуем AI-анализ намерения.
+    """
+    if update.effective_chat.type != Chat.PRIVATE:
+        return
+    if not await is_admin(update, context):
+        return
+
+    state = context.user_data.get('plan_state')
+    text = update.message.text
+
+    if state == 'waiting_text':
+        await _process_plan_text(update, context, text)
+        return
+
+    # AI-анализ в свободном режиме
+    if not GEMINI_API_KEY:
+        return  # AI не настроен, игнорируем
+
+    # Показываем индикатор загрузки
+    thinking_msg = await update.message.reply_text("🤖 Анализирую сообщение…")
+    try:
+        from ai_handler import analyze_intent
+        intent_data = await analyze_intent(text)
+        intent = intent_data.get('intent', 'unknown')
+
+        if intent == 'daily_plan':
+            publish_time = intent_data.get('publish_time') or '08:00'
+            plan_text = intent_data.get('content') or text
+            await thinking_msg.delete()
+            await _save_plan_and_confirm(update, context, plan_text, publish_time)
+        else:
+            await thinking_msg.edit_text(
+                f"🤖 Я получил ваше сообщение, но не понял намерения.\n"
+                f"Если хотите создать план — нажмите <b>«📅 План на день»</b> в меню.",
+                parse_mode=ParseMode.HTML
+            )
+    except Exception as e:
+        await thinking_msg.edit_text(f"⚠️ Ошибка AI: {e}")
+
+
+async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Обрабатывает голосовые сообщения от администраторов в личке.
+    Транскрибирует через Gemini и анализирует намерение.
+    """
+    if update.effective_chat.type != Chat.PRIVATE:
+        return
+    if not await is_admin(update, context):
+        return
+
+    if not GEMINI_API_KEY:
+        await update.message.reply_text(
+            "⚠️ Голосовые сообщения недоступны — AI (Gemini) не настроен.\n"
+            "Добавьте переменную окружения <code>GEMINI_API_KEY</code> на Railway.",
+            parse_mode=ParseMode.HTML
+        )
+        return
+
+    thinking_msg = await update.message.reply_text("🎙 Распознаю голосовое сообщение…")
+
+    try:
+        # Получаем файл
+        voice = update.message.voice
+        file = await context.bot.get_file(voice.file_id)
+        file_url = file.file_path
+
+        from ai_handler import transcribe_voice, analyze_intent
+        transcript = await transcribe_voice(file_url)
+
+        await thinking_msg.edit_text(f"📝 Распознано:\n<i>{transcript}</i>\n\n🤖 Анализирую…", parse_mode=ParseMode.HTML)
+
+        intent_data = await analyze_intent(transcript)
+        intent = intent_data.get('intent', 'unknown')
+
+        if intent == 'daily_plan':
+            publish_time = intent_data.get('publish_time') or '08:00'
+            plan_text = intent_data.get('content') or transcript
+            await thinking_msg.delete()
+            # Показываем распознанный текст и превью
+            await update.message.reply_text(
+                f"📝 <b>Распознанный текст:</b>\n<i>{transcript}</i>",
+                parse_mode=ParseMode.HTML
+            )
+            await _save_plan_and_confirm(update, context, plan_text, publish_time)
+        else:
+            await thinking_msg.edit_text(
+                f"🎙 <b>Распознанный текст:</b>\n<i>{transcript}</i>\n\n"
+                f"Если хотите создать план — нажмите <b>«📅 План на день»</b> в меню /start.",
+                parse_mode=ParseMode.HTML
+            )
+    except Exception as e:
+        logger.error(f"[Voice] Ошибка обработки голоса: {e}")
+        await thinking_msg.edit_text(f"⚠️ Ошибка распознавания: {e}")
+
+
+async def _process_plan_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
+    """Обрабатывает текст плана (введённый вручную или распознанный из голоса)."""
+    context.user_data['plan_state'] = 'processing'
+
+    if GEMINI_API_KEY:
+        thinking_msg = await update.message.reply_text("🤖 Оформляю план…")
+        try:
+            chat_id = context.user_data.get('plan_chat_id')
+            chat_row = db.get_chat(chat_id) if chat_id else None
+            chat_title = chat_row['chat_title'] if chat_row else "альянса"
+
+            from ai_handler import generate_daily_plan
+            plan_text = await generate_daily_plan(text, chat_title)
+            await thinking_msg.delete()
+        except Exception as e:
+            plan_text = text
+            await thinking_msg.edit_text(f"⚠️ AI недоступен, сохраняем как есть: {e}")
+    else:
+        plan_text = text
+
+    await _save_plan_and_confirm(update, context, plan_text, "08:00")
+
+
 # ─── Инициализация ────────────────────────────────────────────────────────────
 
 async def post_init(application: Application):
@@ -824,6 +1126,10 @@ def main():
     app.add_handler(CallbackQueryHandler(setgroup_callback, pattern=r"^setgroup\|"))
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
+    app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
+    
+    # Обработчик AI: голосовые от администраторов в личке (голос не перехватывается ConvHandler)
+    app.add_handler(MessageHandler(filters.VOICE & filters.ChatType.PRIVATE, handle_admin_voice))
     
     oe_conv = ConversationHandler(
         entry_points=[CallbackQueryHandler(oe_setup_start, pattern=r"^start_oe_setup$")],
@@ -866,7 +1172,18 @@ def main():
     # Scheduler integration will go here
     from scheduler import TaskScheduler
     scheduler = TaskScheduler(app.bot)
-    asyncio.get_event_loop().create_task(scheduler.run())
+    
+    async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
+        await scheduler._check_tasks()
+        
+    app.job_queue.run_repeating(scheduler_job, interval=30, first=5)
+    
+    # AI текстовый обработчик в группе 1 — ПОСЛЕ ConversationHandler'ов,
+    # чтобы не перехватывать ввод диалогов (они в группе 0)
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, handle_admin_text),
+        group=1
+    )
 
     app.run_polling()
 
