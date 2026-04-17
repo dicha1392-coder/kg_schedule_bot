@@ -93,6 +93,7 @@ class TaskScheduler:
                             )
                         except Exception as e:
                             logger.warning(f"[Cyclic] Не отправить уведомление адм {admin['user_id']}: {e}")
+                            self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
 
     # ── Разовые события ──────────────────────────────────────────────────────
 
@@ -144,6 +145,7 @@ class TaskScheduler:
                             )
                         except Exception as e:
                             logger.warning(f"[Event] Не отправить уведомление адм {admin['user_id']}: {e}")
+                            self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
 
     # ── Огненная Экспедиция ──────────────────────────────────────────────────
 
@@ -203,6 +205,7 @@ class TaskScheduler:
                             )
                         except Exception as e:
                             logger.warning(f"[OE] Не отправить уведомление адм {admin['user_id']}: {e}")
+                            self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
 
     # ── Планы на день (daily_todos) ──────────────────────────────────────────
 
@@ -239,3 +242,27 @@ class TaskScheduler:
 
             except Exception as e:
                 logger.error(f"[ToDo] Ошибка публикации плана #{todo.get('id')}: {e}")
+
+    async def run_ai_supervisor(self):
+        """AI-Супервизор анализирует состояние системы и сообщает админам об ошибках."""
+        recent_fails = self.db.get_recent_logs(20)
+        if not recent_fails:
+            return
+
+        # Анализируем ошибки через AI
+        from ai_handler import get_ai_diagnostics
+        report = await get_ai_diagnostics(recent_fails)
+        
+        if report and "ВСЁ ХОРОШО" not in report.upper():
+            # Отправляем супер-админам или всем админам группы
+            for admin_id in SUPERADMIN_IDS:
+                try:
+                    await self.bot.send_message(
+                        chat_id=admin_id,
+                        text=f"🤖 <b>AI-Супервизор: Обнаружены проблемы</b>\n\n{report}",
+                        parse_mode=ParseMode.HTML
+                    )
+                except:
+                    pass
+            # Очищаем логи после успешного анализа (опционально)
+            self.db.clear_old_logs(0) 

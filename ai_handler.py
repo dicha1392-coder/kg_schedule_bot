@@ -212,3 +212,34 @@ async def generate_daily_plan(raw_text: str, chat_title: str = "альянса")
     except Exception as e:
         logger.error(f"[AI] Ошибка generate_daily_plan: {e}")
         return raw_text
+
+
+# ── AI-Супервизор: Диагностика ───────────────────────────────────────────────
+
+async def get_ai_diagnostics(logs: list) -> str:
+    """Анализирует список ошибок и превращает их в понятные советы."""
+    if not logs:
+        return "ВСЁ ХОРОШО. Проблем не обнаружено."
+
+    logs_text = "\n".join([f"- Chat:{l['chat_id']} User:{l['user_id']} Error:{l['error_msg']}" for l in logs])
+
+    prompt = f"""
+Ты — технический супервизор игрового бота Kingdom Guard. 
+Тебе дан список последних ошибок уведомлений:
+{logs_text}
+
+Задачи:
+1. Пойми причину ошибок (например: Forbidden = админ заблокировал бота, ChatNotFound = группа удалена).
+2. Напиши краткое и дружелюбное сообщение для администраторов на РУССКОМ языке.
+3. Скажи, что конкретно нужно сделать, чтобы исправить ситуацию.
+4. Если ошибок много от разных людей, сгруппируй их.
+5. Если всё в порядке, напиши "ВСЁ ХОРОШО".
+
+Пиши только текст сообщения, без лишних вступлений.
+"""
+
+    try:
+        return await _ai_chat(prompt, temperature=0.3, max_tokens=1024)
+    except Exception as e:
+        logger.error(f"[AI] Ошибка get_ai_diagnostics: {e}")
+        return f"Произошли ошибки при отправке уведомлений. Проверьте логи сервера.\n\nТехнические данные:\n{logs_text[:500]}"

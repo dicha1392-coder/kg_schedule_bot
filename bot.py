@@ -1316,8 +1316,12 @@ def main():
     
     async def scheduler_job(context: ContextTypes.DEFAULT_TYPE):
         await scheduler._check_tasks()
+
+    async def supervisor_job(context: ContextTypes.DEFAULT_TYPE):
+        await scheduler.run_ai_supervisor()
         
     app.job_queue.run_repeating(scheduler_job, interval=30, first=5)
+    app.job_queue.run_repeating(supervisor_job, interval=1800, first=60) # Каждые 30 мин
     
     # AI текстовый обработчик в группе 1 — ПОСЛЕ ConversationHandler'ов,
     # чтобы не перехватывать ввод диалогов (они в группе 0)
