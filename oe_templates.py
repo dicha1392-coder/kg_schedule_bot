@@ -58,7 +58,7 @@ def calc_schedule(start_time_str: str, task_order: list) -> list:
 
     return result
 
-def generate_oe_campaign(chat_id: int, start_date_str: str, db):
+def generate_oe_campaign(chat_id: int, start_date_str: str, week1_start: str, week1_seq: list, week2_start: str, week2_seq: list, db):
     """Генерирует расписание ОЭ на 21 день вперед и записывает в БД."""
     db.clear_oe_tasks(chat_id)
     start_date = datetime.strptime(start_date_str, "%d.%m.%Y")
@@ -71,12 +71,15 @@ def generate_oe_campaign(chat_id: int, start_date_str: str, db):
         
         # Дни 1-6 (Пн-Сб) - первый шаблон
         if day < 6:
-            tasks = calc_schedule("08:00", WEEK1_DEFAULT)
+            tasks = calc_schedule(week1_start, week1_seq)
         # С 7-го дня (Вс) и далее - второй шаблон
         else:
-            tasks = calc_schedule("03:00", WEEK2_4_DEFAULT)
+            tasks = calc_schedule(week2_start, week2_seq)
             
         for t in tasks:
+            # Если overnight == True, задача переходит на следующий день.
+            # Но для простоты мы сохраняем date_str как день начала.
+            # start_time и end_time хранятся в формате HH:MM
             db.add_oe_task(
                 chat_id=chat_id,
                 name=t['name'],

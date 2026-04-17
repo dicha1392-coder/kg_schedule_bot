@@ -151,6 +151,9 @@ class TaskScheduler:
                                 pass
 
     async def _check_oe_tasks(self, chat_id, now):
+        if db.is_oe_paused(chat_id):
+            return
+            
         today_str = now.strftime("%d.%m.%Y")
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
         

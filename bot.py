@@ -488,7 +488,10 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 # ─── Настройка ОЭ (WIZARD) ────────────────────────────────────────────────────
-OE_START_DATE = 1
+OE_START_DATE, OE_TZ, OE_TIME1, OE_SEQ1, OE_TIME2, OE_SEQ2 = range(1, 7)
+
+# Кнопки для сборщика последовательности
+OE_TASK_TYPES = ['Башни', 'Стражи', 'Титаны', 'ПВП', 'Золото']
 
 async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -515,17 +518,133 @@ async def oe_setup_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("❌ Ошибка формата. Попробуйте еще раз в формате <code>ДД.ММ.ГГГГ</code>:", parse_mode=ParseMode.HTML)
         return OE_START_DATE
         
-    # Генерируем кампанию
-    from oe_templates import generate_oe_campaign
-    generate_oe_campaign(context.user_data['oe_chat_id'], text, db)
+    context.user_data['oe_start_date'] = text
+    chat_id = context.user_data['oe_chat_id']
+    chat = db.get_chat(chat_id)
+    current_tz = chat.get('timezone', 'Europe/Moscow')
     
-    kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
     await update.message.reply_text(
-        "✅ Расписание Огненной Экспедиции на 21 день успешно сгенерировано!\n"
-        "Теперь вы можете управлять им в меню «⚙️ Управление ОЭ».",
-        reply_markup=InlineKeyboardMarkup(kb)
+        f"Шаг 2: Введите <b>часовой пояс</b> (например <code>Europe/Moscow</code> или <code>Asia/Yekaterinburg</code>).\n"
+        f"Текущий часовой пояс группы: <b>{current_tz}</b>.\n"
+        f"Если хотите оставить текущий, просто напишите: <code>ок</code>",
+        parse_mode=ParseMode.HTML
     )
-    return ConversationHandler.END
+    return OE_TZ
+
+async def oe_setup_tz(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    if text.lower() != 'ок':
+        # Простая проверка на валидность tz (опционально можно добавить pytz)
+        db.conn.execute("UPDATE chats SET timezone = ? WHERE chat_id = ?", (text, context.user_data['oe_chat_id']))
+        db.conn.commit()
+        
+    await update.message.reply_text(
+        "Шаг 3: Введите <b>время начала первого задания</b> для ПЕРВЫХ 6 ДНЕЙ (Пн-Сб) в формате <code>ЧЧ:ММ</code> (например <code>08:00</code>):",
+        parse_mode=ParseMode.HTML
+    )
+    return OE_TIME1
+
+async def oe_setup_time1(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['oe_time1'] = update.message.text.strip()
+    context.user_data['oe_seq1'] = []
+    await _send_seq_builder(update, context, "ПЕРВЫХ 6 ДНЕЙ", 'oe_seq1')
+    return OE_SEQ1
+
+async def oe_setup_seq1(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    
+    if q.data == "seq_done":
+        if not context.user_data['oe_seq1']:
+            await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
+            return ConversationHandler.END
+            
+        await q.edit_message_text("✅ Шаблон для первых 6 дней сохранен!")
+        await context.bot.send_message(
+            chat_id=q.message.chat_id,
+            text="Шаг 5: Введите <b>время начала первого задания</b> для ОСТАЛЬНЫХ 15 ДНЕЙ (со 2-й недели) в формате <code>ЧЧ:ММ</code> (например <code>03:00</code>):",
+            parse_mode=ParseMode.HTML
+        )
+        return OE_TIME2
+    elif q.data == "seq_clear":
+        context.user_data['oe_seq1'] = []
+    else:
+        context.user_data['oe_seq1'].append(q.data.split("|")[1])
+        
+    await _send_seq_builder(update, context, "ПЕРВЫХ 6 ДНЕЙ", 'oe_seq1', is_edit=True)
+    return OE_SEQ1
+
+async def oe_setup_time2(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['oe_time2'] = update.message.text.strip()
+    context.user_data['oe_seq2'] = []
+    await _send_seq_builder(update, context, "ОСТАЛЬНЫХ 15 ДНЕЙ", 'oe_seq2')
+    return OE_SEQ2
+
+async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    
+    if q.data == "seq_done":
+        if not context.user_data['oe_seq2']:
+            await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
+            return ConversationHandler.END
+            
+        await q.edit_message_text("✅ Шаблон для остальных дней сохранен!\n⏳ Генерирую кампанию...")
+        
+        ud = context.user_data
+        from oe_templates import generate_oe_campaign
+        generate_oe_campaign(
+            ud['oe_chat_id'], ud['oe_start_date'], 
+            ud['oe_time1'], ud['oe_seq1'], 
+            ud['oe_time2'], ud['oe_seq2'], db
+        )
+        
+        kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
+        await context.bot.send_message(
+            chat_id=q.message.chat_id,
+            text="✅ Расписание Огненной Экспедиции на 21 день успешно сгенерировано!\nТеперь вы можете управлять им в меню «⚙️ Управление ОЭ».",
+            reply_markup=InlineKeyboardMarkup(kb)
+        )
+        return ConversationHandler.END
+    elif q.data == "seq_clear":
+        context.user_data['oe_seq2'] = []
+    else:
+        context.user_data['oe_seq2'].append(q.data.split("|")[1])
+        
+    await _send_seq_builder(update, context, "ОСТАЛЬНЫХ 15 ДНЕЙ", 'oe_seq2', is_edit=True)
+    return OE_SEQ2
+
+async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, title: str, seq_key: str, is_edit: bool = False):
+    seq = context.user_data.get(seq_key, [])
+    seq_str = " -> ".join(seq) if seq else "Пока пусто"
+    
+    text = (
+        f"🛠 <b>Сборка шаблона для {title}</b>\n\n"
+        f"Ваш текущий список:\n<code>{seq_str}</code>\n\n"
+        "Нажимайте на кнопки ниже, чтобы добавить задание в список. По окончании нажмите <b>«Готово»</b>."
+    )
+    
+    kb = []
+    row = []
+    for t in OE_TASK_TYPES:
+        row.append(InlineKeyboardButton(t, callback_data=f"seq_add|{t}"))
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row: kb.append(row)
+    
+    kb.append([
+        InlineKeyboardButton("🗑 Очистить", callback_data="seq_clear"),
+        InlineKeyboardButton("✅ Готово", callback_data="seq_done")
+    ])
+    
+    markup = InlineKeyboardMarkup(kb)
+    if is_edit:
+        await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 # ─── Управление ОЭ (Просмотр и пауза) ─────────────────────────────────────────
 
@@ -534,28 +653,142 @@ async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = db.get_admin_active_chat(q.from_user.id)
     if not chat_id: return
     
-    # Показываем список заданий на сегодня и завтра
     tz = get_chat_tz(chat_id)
     now = datetime.now(tz)
     today_str = now.strftime("%d.%m.%Y")
     
+    is_paused = db.is_oe_paused(chat_id)
+    
     tasks = db.get_oe_tasks_for_date(chat_id, today_str)
     
     text = f"⚙️ <b>Управление ОЭ</b>\n\n📅 <b>Сегодня ({today_str}):</b>\n"
+    if is_paused:
+        text += "⚠️ <b>РАСПИСАНИЕ НА ПАУЗЕ (Военное положение)</b>\nУведомления приходить не будут.\n\n"
+    
     if not tasks:
         text += "Нет активных заданий ОЭ.\n"
     else:
         for t in tasks:
-            status_ico = "⏸" if t['status'] == 'paused' else "▶️"
+            status_ico = "✅" if t['status'] == 'completed' else "▶️"
             text += f"{status_ico} <code>{t['start_time']}</code> {t['name']} (ID:{t['id']})\n"
             
-    text += "\nДля паузы/отмены задания или для воскресного подтверждения будут добавлены отдельные кнопки."
+    text += "\nВыберите действие:"
     
-    kb = [
-        [InlineKeyboardButton("⏸ Поставить на паузу/Возобновить по ID", callback_data="oe_action|pause")],
-        [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]
-    ]
-    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    kb = []
+    if is_paused:
+        kb.append([InlineKeyboardButton("▶️ Возобновить расписание", callback_data="oemng|resume")])
+    else:
+        kb.append([InlineKeyboardButton("⏸ Пауза расписания (Война)", callback_data="oemng|pause")])
+        
+    kb.append([InlineKeyboardButton("🗑 Удалить задание", callback_data="oemng|delete")])
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
+    
+    if update.callback_query:
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    parts = q.data.split("|")
+    action = parts[1]
+    
+    chat_id = db.get_admin_active_chat(q.from_user.id)
+    if not chat_id: return
+    
+    tz = get_chat_tz(chat_id)
+    now = datetime.now(tz)
+    today_str = now.strftime("%d.%m.%Y")
+    
+    if action == "pause":
+        db.set_oe_paused(chat_id, True)
+        await _show_oe_manage(update, context)
+        
+    elif action == "resume":
+        text = "Вы возобновляете расписание.\n<b>Какое задание вы будете ставить ПРЯМО СЕЙЧАС?</b>\nБот пересчитает всё оставшееся расписание на сегодня, отталкиваясь от текущего времени."
+        kb = []
+        row = []
+        for t in OE_TASK_TYPES:
+            row.append(InlineKeyboardButton(t, callback_data=f"oemng|resume_with|{t}"))
+            if len(row) == 2:
+                kb.append(row)
+                row = []
+        if row: kb.append(row)
+        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        
+    elif action == "resume_with":
+        task_name = parts[2]
+        from oe_templates import TASK_TYPES
+        
+        # Получаем все оставшиеся задачи на сегодня
+        tasks = db.get_oe_tasks_for_date(chat_id, today_str)
+        pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped')]
+        
+        if not pending_tasks:
+            db.set_oe_paused(chat_id, False)
+            await q.edit_message_text("✅ Расписание возобновлено, но на сегодня заданий больше нет.")
+            return
+            
+        # Начинаем пересчет с текущего времени
+        current_dt = now
+        
+        for t in pending_tasks:
+            # Первое задание будет тем, которое выбрал юзер, если это первый проход? 
+            # Нет, юзер ставит СЕЙЧАС задачу task_name.
+            # Если текущая первая задача в расписании не совпадает, мы можем просто поменять её тип, или оставить как есть.
+            # В ТЗ сказано "Выбирает Башни, бот генерирует новое время". Давайте просто сдвигать старт ПЕРВОЙ задачи на СЕЙЧАС.
+            pass
+            
+        # На самом деле, нужно заменить ПЕРВУЮ невыполненную задачу на выбранную, и пересчитать время для всех.
+        first_task = pending_tasks[0]
+        db.conn.execute("UPDATE oe_tasks SET name = ? WHERE id = ?", (task_name, first_task['id']))
+        pending_tasks[0]['name'] = task_name
+        
+        for t in pending_tasks:
+            duration = TASK_TYPES.get(t['name'], 150)
+            start_str = current_dt.strftime('%H:%M')
+            end_dt = current_dt + timedelta(minutes=duration)
+            end_str = end_dt.strftime('%H:%M')
+            
+            db.update_oe_task_times(t['id'], start_str, end_str, today_str) # TODO: если переходит за полночь, можно менять task_date
+            current_dt = end_dt
+            
+        db.set_oe_paused(chat_id, False)
+        
+        # Уведомляем группу
+        chat = db.get_chat(chat_id)
+        thread_id = chat.get('cyclic_thread_id')
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"▶️ <b>Огненная Экспедиция возобновлена!</b>\n\n⚔️ Текущее задание: <b>{task_name}</b>",
+                parse_mode=ParseMode.HTML,
+                message_thread_id=thread_id
+            )
+        except: pass
+        
+        await _show_oe_manage(update, context)
+        
+    elif action == "delete":
+        tasks = db.get_oe_tasks_for_date(chat_id, today_str)
+        pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped')]
+        if not pending_tasks:
+            await q.edit_message_text("На сегодня нет заданий для удаления.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
+            return
+            
+        text = "Выберите задание, которое нужно <b>удалить (пропустить)</b>. На его месте будет окно (пауза)."
+        kb = []
+        for t in pending_tasks:
+            kb.append([InlineKeyboardButton(f"❌ {t['start_time']} - {t['name']}", callback_data=f"oemng|del_confirm|{t['id']}")])
+        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        
+    elif action == "del_confirm":
+        task_id = int(parts[2])
+        db.delete_oe_task(task_id)
+        await q.edit_message_text("✅ Задание удалено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
 
 # ─── Инициализация ────────────────────────────────────────────────────────────
 
@@ -587,12 +820,18 @@ def main():
     
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu\|"))
     app.add_handler(CallbackQueryHandler(setgroup_callback, pattern=r"^setgroup\|"))
-    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\||^oe_action\|"))
+    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
+    app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
     
     oe_conv = ConversationHandler(
         entry_points=[CallbackQueryHandler(oe_setup_start, pattern=r"^start_oe_setup$")],
         states={
             OE_START_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_date)],
+            OE_TZ: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_tz)],
+            OE_TIME1: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_time1)],
+            OE_SEQ1: [CallbackQueryHandler(oe_setup_seq1)],
+            OE_TIME2: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_time2)],
+            OE_SEQ2: [CallbackQueryHandler(oe_setup_seq2)],
         },
         fallbacks=[CommandHandler("cancel", cancel), CommandHandler("start", cancel)]
     )

@@ -92,6 +92,9 @@ class Database:
         try:
             self.conn.execute("ALTER TABLE chats ADD COLUMN event_thread_id INTEGER")
         except sqlite3.OperationalError: pass
+        try:
+            self.conn.execute("ALTER TABLE chats ADD COLUMN oe_paused INTEGER DEFAULT 0")
+        except sqlite3.OperationalError: pass
         self.conn.commit()
 
     # ── Задания Цикличные (tasks) ─────────────────────────────────────────────
@@ -412,3 +415,32 @@ class Database:
     def set_oe_tasks_pending_for_week(self, chat_id: int, week_num: int):
         self.conn.execute("UPDATE oe_tasks SET status = 'pending' WHERE chat_id = ? AND week_num = ? AND status != 'completed'", (chat_id, week_num))
         self.conn.commit()
+
+    def set_oe_paused(self, chat_id: int, paused: bool):
+        val = 1 if paused else 0
+        self.conn.execute("UPDATE chats SET oe_paused = ? WHERE chat_id = ?", (val, chat_id))
+        self.conn.commit()
+
+    def is_oe_paused(self, chat_id: int) -> bool:
+        row = self.conn.execute("SELECT oe_paused FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        return bool(row['oe_paused']) if row and row['oe_paused'] else False
+
+    def delete_oe_task(self, task_id: int):
+        self.conn.execute("DELETE FROM oe_tasks WHERE id = ?", (task_id,))
+        self.conn.commit()
+
+    def update_oe_task_times(self, task_id: int, start_time: str, end_time: str, task_date: str):
+        self.conn.execute(
+            "UPDATE oe_tasks SET start_time = ?, end_time = ?, task_date = ? WHERE id = ?",
+            (start_time, end_time, task_date, task_id)
+        )
+        self.conn.commit()
+        
+    def get_remaining_oe_tasks_for_day(self, chat_id: int, task_date: str, from_time: str):
+        """Возвращает все незаконченные задачи на эту дату, которые начинаются позже указанного времени, отсортированные по времени"""
+        # Сравниваем как строки, так как формат HH:MM позволяет строковое сравнение
+        cur = self.conn.execute(
+            "SELECT * FROM oe_tasks WHERE chat_id = ? AND task_date = ? AND status != 'completed' AND status != 'skipped' AND start_time >= ? ORDER BY start_time ASC",
+            (chat_id, task_date, from_time)
+        )
+        return [dict(row) for row in cur.fetchall()]
