@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python)](https://python.org)
 [![python-telegram-bot](https://img.shields.io/badge/PTB-21.9-blue)](https://github.com/python-telegram-bot/python-telegram-bot)
-[![Gemini AI](https://img.shields.io/badge/Google-Gemini%20AI-orange?logo=google)](https://aistudio.google.com)
+[![NVIDIA NIM](https://img.shields.io/badge/NVIDIA-NIM%20AI-green?logo=nvidia)](https://build.nvidia.com)
 [![Railway](https://img.shields.io/badge/Deploy-Railway-purple)](https://railway.app)
 
 </div>
@@ -68,11 +68,11 @@
 ```env
 BOT_TOKEN=токен_от_@BotFather
 SUPERADMIN_IDS=ваш_telegram_id
-GEMINI_API_KEY=ключ_от_Google_AI_Studio  # опционально, для AI-функций
+NVIDIA_API_KEY=ключ_от_NVIDIA_Build  # опционально, для AI-функций
 ```
 
-> 💡 **GEMINI_API_KEY** — бесплатный. Получить: https://aistudio.google.com/app/apikey  
-> Лимит: 1500 запросов/день, 15 запросов/минуту — для клана более чем достаточно.
+> 💡 **NVIDIA_API_KEY** — бесплатный. Получить: https://build.nvidia.com/settings/api-keys  
+> Позволяет использовать мощные модели Llama-3 и Whisper для голосового управления.
 
 ### Шаг 2. Добавление бота в группу
 
@@ -151,7 +151,7 @@ GEMINI_API_KEY=ключ_от_Google_AI_Studio  # опционально, для 
 game_scheduler_bot/
 ├── bot.py          — Основная логика бота, хендлеры, меню
 ├── scheduler.py    — Планировщик задач (PTB JobQueue, каждые 30 сек)
-├── ai_handler.py   — Интеграция с Google Gemini AI
+├── ai_handler.py   — Интеграция с NVIDIA NIM AI (Llama-3, Whisper)
 ├── database.py     — SQLite база данных
 ├── oe_templates.py — Шаблоны и генератор расписания ОЭ
 ├── config.py       — Конфигурация (токен, часовой пояс, суперадмины)
@@ -178,7 +178,7 @@ game_scheduler_bot/
 ## 🏗 Технологии
 
 - **[python-telegram-bot 21.9](https://github.com/python-telegram-bot/python-telegram-bot)** — фреймворк для бота
-- **[Google Gemini 1.5 Flash](https://ai.google.dev)** — AI для голоса и быстрых команд (бесплатно)
+- **[NVIDIA NIM (Llama-3 & Whisper)](https://build.nvidia.com)** — AI для голоса и быстрых команд
 - **SQLite** — встроенная база данных
 - **pytz** — поддержка часовых поясов
 - **Railway** — деплой и хостинг
@@ -194,7 +194,7 @@ game_scheduler_bot/
 → Проверьте что `BOT_TOKEN` верный. На Railway убедитесь что запущен только **1 экземпляр**
 
 **AI не работает**
-→ Добавьте `GEMINI_API_KEY` в переменные окружения Railway
+→ Добавьте `NVIDIA_API_KEY` в переменные окружения Railway
 
 **Уведомления дублируются**
 → Убедитесь что бот запущен только в одном экземпляре (Railway → Settings → Replicas: 1)

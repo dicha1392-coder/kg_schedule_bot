@@ -924,7 +924,7 @@ async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TY
     if NVIDIA_API_KEY:
         ai_hint = "\n💡 Вы можете <b>надиктовать голосовое сообщение</b> или написать текст — бот распознает его и создаст план автоматически!"
     else:
-        ai_hint = "\n⚠️ AI (Gemini) не настроен. Добавьте переменную NVIDIA_API_KEY для голосового ввода."
+        ai_hint = "\n⚠️ AI (NVIDIA NIM) не настроен. Добавьте переменную NVIDIA_API_KEY для голосового ввода."
 
     text += ai_hint
 
@@ -1100,7 +1100,7 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if not NVIDIA_API_KEY:
         await update.message.reply_text(
-            "⚠️ Голосовые сообщения недоступны — AI (Gemini) не настроен.\n"
+            "⚠️ Голосовые сообщения недоступны — AI не настроен.\n"
             "Добавьте переменную <code>NVIDIA_API_KEY</code> на Railway.",
             parse_mode=ParseMode.HTML
         )

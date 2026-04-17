@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 NVIDIA_API_KEY  = os.getenv("NVIDIA_API_KEY", "")
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NVIDIA_AUDIO_URL = "https://ai.api.nvidia.com/v1"
 
 # Модель: быстрая и бесплатная
 # Быстрее: "meta/llama-3.1-8b-instruct"
@@ -92,7 +93,7 @@ async def _nvidia_chat(prompt: str, temperature: float = 0.3, max_tokens: int = 
 async def transcribe_voice(file_url: str) -> str:
     """Скачивает аудио и транскрибирует через NVIDIA Whisper."""
     _check_key()
-    import base64
+    import io
 
     # 1. Скачиваем файл
     async with httpx.AsyncClient(timeout=30) as client:
@@ -100,66 +101,37 @@ async def transcribe_voice(file_url: str) -> str:
         resp.raise_for_status()
         audio_bytes = resp.content
 
-    # 2. Кодируем в Base64
-    audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
-
-    # 3. Отправляем в NVIDIA Whisper
+    # 2. Отправляем в NVIDIA Whisper через специализированный эндпоинт
     headers = {
         "Authorization": f"Bearer {NVIDIA_API_KEY}",
         "Accept": "application/json",
     }
-    payload = {
+    files = {"file": ("voice.ogg", io.BytesIO(audio_bytes), "audio/ogg")}
+    data = {
         "model": "openai/whisper-large-v3",
-        "messages": [
-            {
-                "role": "user",
-                "content": f'Audio transcription. <audio src="data:audio/ogg;base64,{audio_b64}" />'
-            }
-        ],
-        "max_tokens": 1024
+        "language": "ru",
+        "response_format": "json"
     }
-
-    # Примечание: Некоторые эндпоинты NIM для Whisper требуют multipart/form-data.
-    # Но так как мы используем интеграционный эндпоинт, пробуем стандартный chat-style.
-    # Если не сработает, переключимся на специализированный audio/transcriptions.
     
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
-                f"{NVIDIA_BASE_URL}/chat/completions",
-                json=payload,
-                headers=headers
+                f"{NVIDIA_AUDIO_URL}/audio/transcriptions",
+                headers=headers,
+                files=files,
+                data=data
             )
             
-            if resp.status_code == 404 or "model_not_found" in resp.text:
-                # Если chat-style не поддерживается, пробуем специализированный эндпоинт
-                return await _nvidia_whisper_direct(audio_bytes)
+            if not resp.is_success:
+                error_text = resp.text[:500]
+                logger.error(f"[AI Voice] Ошибка Whisper ({resp.status_code}): {error_text}")
+                raise RuntimeError(f"NVIDIA API ошибка {resp.status_code}: {error_text}")
                 
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
+            result = resp.json()
+            return result.get("text", "").strip()
     except Exception as e:
-        logger.error(f"[AI Voice] Ошибка Whisper: {e}")
-        return await _nvidia_whisper_direct(audio_bytes)
-
-
-async def _nvidia_whisper_direct(audio_bytes: bytes) -> str:
-    """Альтернативный метод через эндпоинт аудио-транскрипции."""
-    import io
-    headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}"}
-    files = {"file": ("voice.ogg", io.BytesIO(audio_bytes), "audio/ogg")}
-    data = {"model": "openai/whisper-large-v3", "language": "ru"}
-    
-    async with httpx.AsyncClient(timeout=60) as client:
-        # У NVIDIA эндпоинты аудио могут отличаться, пробуем стандартный OpenAI-style
-        resp = await client.post(
-            f"{NVIDIA_BASE_URL}/audio/transcriptions",
-            headers=headers,
-            files=files,
-            data=data
-        )
-        resp.raise_for_status()
-        return resp.json().get("text", "")
+        logger.error(f"[AI Voice] Критическая ошибка Whisper: {e}")
+        raise
 
 
 # ── Анализ намерения ──────────────────────────────────────────────────────────
