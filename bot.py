@@ -19,10 +19,7 @@ from telegram.ext import (
 )
 
 from database import Database
-from config import BOT_TOKEN, TIMEZONE, SUPERADMIN_IDS
-
-# Ключ NVIDIA NIM API (для AI-функций)
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
+from config import BOT_TOKEN, TIMEZONE, SUPERADMIN_IDS, GROQ_API_KEY, NVIDIA_API_KEY
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -182,7 +179,9 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.callback_query:
         await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
     else:
+        # При первом входе отправляем инлайн-меню И перманентную клавиатуру (кубик)
         await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        await update.message.reply_text("📍 Постоянное меню открыто внизу экрана.", reply_markup=ADMIN_REPLY_KB)
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -921,10 +920,10 @@ async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TY
         text += "Нет запланированных планов.\n\n"
 
     ai_hint = ""
-    if NVIDIA_API_KEY:
+    if GROQ_API_KEY or NVIDIA_API_KEY:
         ai_hint = "\n💡 Вы можете <b>надиктовать голосовое сообщение</b> или написать текст — бот распознает его и создаст план автоматически!"
     else:
-        ai_hint = "\n⚠️ AI (NVIDIA NIM) не настроен. Добавьте переменную NVIDIA_API_KEY для голосового ввода."
+        ai_hint = "\n⚠️ AI не настроен. Добавьте переменную GROQ_API_KEY для работы голоса."
 
     text += ai_hint
 
@@ -1098,10 +1097,10 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not await is_admin(update, context):
         return
 
-    if not NVIDIA_API_KEY:
+    if not GROQ_API_KEY and not NVIDIA_API_KEY:
         await update.message.reply_text(
             "⚠️ Голосовые сообщения недоступны — AI не настроен.\n"
-            "Добавьте переменную <code>NVIDIA_API_KEY</code> на Railway.",
+            "Добавьте переменную <code>GROQ_API_KEY</code> (рекомендуется) или <code>NVIDIA_API_KEY</code> на Railway.",
             parse_mode=ParseMode.HTML
         )
         return

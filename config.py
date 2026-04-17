@@ -1,8 +1,10 @@
 import os
 
 # Токен бота от @BotFather
-# На Railway/Render лучше задать через переменную окружения BOT_TOKEN
-BOT_TOKEN = os.getenv("BOT_TOKEN", "ВАШ_ТОКЕН_ЗДЕСЬ")
+# На Railway/Render лучше задать через переменные окружения
+BOT_TOKEN      = os.getenv("BOT_TOKEN", "ВАШ_ТОКЕН_ЗДЕСЬ")
+GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "")
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 
 # Часовой пояс (Москва)
 TIMEZONE = "Europe/Moscow"

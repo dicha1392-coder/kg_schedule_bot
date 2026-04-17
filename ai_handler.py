@@ -20,12 +20,12 @@ from datetime import datetime, timedelta
 logger = logging.getLogger(__name__)
 
 NVIDIA_API_KEY  = os.getenv("NVIDIA_API_KEY", "")
-NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-NVIDIA_AUDIO_URL = "https://ai.api.nvidia.com/v1"
+GROQ_API_KEY    = os.getenv("GROQ_API_KEY", "")
 
-# Модель: быстрая и бесплатная
-# Быстрее: "meta/llama-3.1-8b-instruct"
-# Лучше качество: "meta/llama-3.3-70b-instruct"
+NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+GROQ_BASE_URL   = "https://api.groq.com/openai/v1"
+
+# Текстовая модель (NVIDIA)
 NVIDIA_MODEL = "meta/llama-3.1-8b-instruct"
 
 
@@ -52,47 +52,50 @@ def _clean_json(raw: str) -> str:
     return raw.strip()
 
 
-# ── Базовый запрос к NVIDIA NIM ───────────────────────────────────────────────
+# ── Базовый запрос к AI (Groq/NVIDIA) ─────────────────────────────────────────
 
-async def _nvidia_chat(prompt: str, temperature: float = 0.3, max_tokens: int = 2048) -> str:
-    """Отправляет промпт через NVIDIA NIM Chat Completions API."""
+async def _ai_chat(prompt: str, system_prompt: str = "You are a helpful assistant.", temperature: float = 0.2, max_tokens: int = 1024) -> str:
+    """Универсальная функция для чата с AI. Приоритет Groq, запасной NVIDIA."""
     _check_key()
-
-    headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    
+    # Если есть Groq, используем его, иначе NVIDIA
+    if GROQ_API_KEY:
+        try:
+            headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+            payload = {
+                "model": "llama-3.1-70b-versatile",
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens
+            }
+            async with httpx.AsyncClient(timeout=30) as client:
+                resp = await client.post(f"{GROQ_BASE_URL}/chat/completions", json=payload, headers=headers)
+                resp.raise_for_status()
+                return resp.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            logger.error(f"[AI] Groq ошибка: {e}")
+            if not NVIDIA_API_KEY: raise
+            
+    # Запасной вариант NVIDIA
+    headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"}
     payload = {
         "model": NVIDIA_MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": False,
+        "max_tokens": max_tokens
     }
-
     async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(
-            f"{NVIDIA_BASE_URL}/chat/completions",
-            json=payload,
-            headers=headers
-        )
-        if not resp.is_success:
-            error_text = resp.text[:500]
-            raise RuntimeError(f"NVIDIA API ошибка {resp.status_code}: {error_text}")
-
-        data = resp.json()
-
-    choices = data.get("choices", [])
-    if not choices:
-        raise RuntimeError(f"Пустой ответ от NVIDIA: {data}")
     return choices[0]["message"]["content"]
 
 
 # ── Транскрипция голосового сообщения (NVIDIA Whisper) ────────────────────────
 
 async def transcribe_voice(file_url: str) -> str:
-    """Скачивает аудио и транскрибирует через NVIDIA Whisper."""
-    _check_key()
+    """Скачивает аудио и транскрибирует через Groq Whisper (намного надежнее для облака)."""
+    key = GROQ_API_KEY or NVIDIA_API_KEY # Groq приоритетнее для голоса
+    if not key:
+        raise RuntimeError("GROQ_API_KEY или NVIDIA_API_KEY не задан!")
+    
     import io
 
     # 1. Скачиваем файл
@@ -101,36 +104,29 @@ async def transcribe_voice(file_url: str) -> str:
         resp.raise_for_status()
         audio_bytes = resp.content
 
-    # 2. Отправляем в NVIDIA Whisper через специализированный эндпоинт
-    headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
-        "Accept": "application/json",
-    }
+    # 2. Отправляем в Groq (или NVIDIA если Groq нет, но Groq лучше)
+    headers = {"Authorization": f"Bearer {key}"}
     files = {"file": ("voice.ogg", io.BytesIO(audio_bytes), "audio/ogg")}
     data = {
-        "model": "openai/whisper-large-v3",
-        "language": "ru",
-        "response_format": "json"
+        "model": "whisper-large-v3",
+        "language": "ru"
     }
+    
+    url = f"{GROQ_BASE_URL}/audio/transcriptions" if GROQ_API_KEY else "https://ai.api.nvidia.com/v1/audio/transcriptions"
     
     try:
         async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.post(
-                f"{NVIDIA_AUDIO_URL}/audio/transcriptions",
-                headers=headers,
-                files=files,
-                data=data
-            )
+            resp = await client.post(url, headers=headers, files=files, data=data)
             
             if not resp.is_success:
                 error_text = resp.text[:500]
-                logger.error(f"[AI Voice] Ошибка Whisper ({resp.status_code}): {error_text}")
-                raise RuntimeError(f"NVIDIA API ошибка {resp.status_code}: {error_text}")
+                logger.error(f"[AI Voice] Ошибка ({resp.status_code}): {error_text}")
+                raise RuntimeError(f"AI API ошибка {resp.status_code}: {error_text}")
                 
             result = resp.json()
             return result.get("text", "").strip()
     except Exception as e:
-        logger.error(f"[AI Voice] Критическая ошибка Whisper: {e}")
+        logger.error(f"[AI Voice] Критическая ошибка: {e}")
         raise
 
 
@@ -175,7 +171,7 @@ daily_plan: content (с эмодзи и HTML: <b>, <i>), publish_time (ЧЧ:ММ
 {{"intent":"add_event","name":"Башни","date":"{tomorrow_str}","time":"15:00","notify_admins":"30,15,5","notify_players":"0"}}"""
 
     try:
-        raw = await _nvidia_chat(prompt, temperature=0.1, max_tokens=512)
+        raw = await _ai_chat(prompt, temperature=0.1, max_tokens=512)
         return json.loads(_clean_json(raw))
     except json.JSONDecodeError:
         # Пробуем найти JSON в ответе
@@ -212,7 +208,7 @@ async def generate_daily_plan(raw_text: str, chat_title: str = "альянса")
 Верни ТОЛЬКО готовый текст, без JSON и пояснений."""
 
     try:
-        return await _nvidia_chat(prompt, temperature=0.4, max_tokens=1024)
+        return await _ai_chat(prompt, temperature=0.4, max_tokens=1024)
     except Exception as e:
         logger.error(f"[AI] Ошибка generate_daily_plan: {e}")
         return raw_text
