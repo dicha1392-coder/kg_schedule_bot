@@ -85,7 +85,13 @@ async def _ai_chat(prompt: str, system_prompt: str = "You are a helpful assistan
         "max_tokens": max_tokens
     }
     async with httpx.AsyncClient(timeout=60) as client:
-    return choices[0]["message"]["content"]
+        resp = await client.post(
+            f"{NVIDIA_BASE_URL}/chat/completions",
+            json=payload,
+            headers=headers
+        )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
 
 
 # ── Транскрипция голосового сообщения (NVIDIA Whisper) ────────────────────────
