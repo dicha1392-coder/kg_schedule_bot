@@ -416,10 +416,24 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message: await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 
+# ─── Инициализация ────────────────────────────────────────────────────────────
+
+async def post_init(application: Application):
+    # Автоматически устанавливаем список команд для кнопки Menu (удаляя старые)
+    from telegram import BotCommand
+    commands = [
+        BotCommand("start", "Главное меню (для админов)"),
+        BotCommand("schedule", "Расписание на сегодня"),
+        BotCommand("week", "Расписание на неделю"),
+        BotCommand("setchat", "Подключить группу к боту")
+    ]
+    await application.bot.set_my_commands(commands)
+    logger.info("Команды бота успешно обновлены.")
+
 # ─── Точка входа ─────────────────────────────────────────────────────────────
 
 def main():
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setchat", cmd_setchat))
