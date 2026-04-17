@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*$py.class
+
+# База данных
+schedule.db
+
+# Виртуальное окружение
+.venv/
+venv/
+ENV/
+env/
+
+# Логи
+logs.*.log
+*.log
+
+# Файлы сред
+.env
+
+# MacOS
+.DS_Store
