@@ -286,7 +286,9 @@ async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text += f" • <code>[ID:{t['id']}]</code> {t['event_date']} {t['event_time']} : {t['name']}\n"
             
     if not cyclic and not events:
-        text += "📭 Заданий нет."
+        text += "📭 Обычных регулярных и разовых заданий нет.\n\n"
+        
+    text += "🛡 <b>Огненная Экспедиция (ОЭ):</b>\nЧтобы посмотреть расписание ОЭ на сегодня или управлять им, вернитесь в главное меню и нажмите <b>«⚙️ Управление ОЭ»</b>."
         
     kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
     await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
