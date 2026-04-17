@@ -113,8 +113,8 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     kb = [
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
-        [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="menu|add_cyclic")],
-        [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="menu|add_event")],
+        [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
+        [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
     ]
     text = (
@@ -445,7 +445,7 @@ def main():
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
     
     ev_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(ev_start, pattern=r"^menu\|add_event$")],
+        entry_points=[CallbackQueryHandler(ev_start, pattern=r"^start_add_event$")],
         states={
             EV_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, ev_name)],
             EV_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, ev_date)],
@@ -457,7 +457,7 @@ def main():
     app.add_handler(ev_conv)
 
     cyc_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(cyc_start, pattern=r"^menu\|add_cyclic$")],
+        entry_points=[CallbackQueryHandler(cyc_start, pattern=r"^start_add_cyclic$")],
         states={
             CYC_DAY: [CallbackQueryHandler(cyc_day)],
             CYC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, cyc_name)],
