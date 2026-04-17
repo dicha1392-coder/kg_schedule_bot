@@ -481,16 +481,22 @@ class Database:
         )
         return [dict(row) for row in cur.fetchall()]
     def log_system_event(self, chat_id, user_id, event_type, error_msg):
-        self.cursor.execute(
+        self.conn.execute(
             "INSERT INTO system_logs (chat_id, user_id, event_type, error_msg) VALUES (?, ?, ?, ?)",
             (chat_id, user_id, event_type, str(error_msg))
         )
         self.conn.commit()
 
     def get_recent_logs(self, limit=10):
-        self.cursor.execute("SELECT * FROM system_logs ORDER BY timestamp DESC LIMIT ?", (limit,))
-        return self.cursor.fetchall()
+        rows = self.conn.execute(
+            "SELECT * FROM system_logs ORDER BY timestamp DESC LIMIT ?",
+            (int(limit),)
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def clear_old_logs(self, days=7):
-        self.cursor.execute("DELETE FROM system_logs WHERE timestamp < datetime('now', '-' || ? || ' days')", (days,))
+        self.conn.execute(
+            "DELETE FROM system_logs WHERE timestamp < datetime('now', '-' || ? || ' days')",
+            (int(days),)
+        )
         self.conn.commit()

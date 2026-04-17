@@ -30,14 +30,14 @@ NVIDIA_MODEL = "meta/llama-3.1-8b-instruct"
 
 
 def is_available() -> bool:
-    return bool(NVIDIA_API_KEY)
+    return bool(NVIDIA_API_KEY or GROQ_API_KEY)
 
 
 def _check_key():
-    if not NVIDIA_API_KEY:
+    if not (NVIDIA_API_KEY or GROQ_API_KEY):
         raise RuntimeError(
-            "NVIDIA_API_KEY не задан! "
-            "Получить бесплатно: https://build.nvidia.com/settings/api-keys"
+            "GROQ_API_KEY или NVIDIA_API_KEY не задан! "
+            "Получить бесплатно: https://console.groq.com/keys / https://build.nvidia.com/settings/api-keys"
         )
 
 
@@ -55,10 +55,31 @@ def _clean_json(raw: str) -> str:
 # ── Базовый запрос к AI (Groq/NVIDIA) ─────────────────────────────────────────
 
 async def _ai_chat(prompt: str, system_prompt: str = "You are a helpful assistant.", temperature: float = 0.2, max_tokens: int = 1024) -> str:
-    """Универсальная функция для чата с AI. Приоритет Groq, запасной NVIDIA."""
+    """Универсальная функция для чата с AI. Приоритет NVIDIA, запасной Groq."""
     _check_key()
-    
-    # Если есть Groq, используем его, иначе NVIDIA
+
+    if NVIDIA_API_KEY:
+        try:
+            headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"}
+            payload = {
+                "model": NVIDIA_MODEL,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens
+            }
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.post(
+                    f"{NVIDIA_BASE_URL}/chat/completions",
+                    json=payload,
+                    headers=headers
+                )
+                resp.raise_for_status()
+                return resp.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            logger.error(f"[AI] NVIDIA ошибка: {e}")
+            if not GROQ_API_KEY:
+                raise
+
     if GROQ_API_KEY:
         try:
             headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
@@ -74,24 +95,9 @@ async def _ai_chat(prompt: str, system_prompt: str = "You are a helpful assistan
                 return resp.json()["choices"][0]["message"]["content"]
         except Exception as e:
             logger.error(f"[AI] Groq ошибка: {e}")
-            if not NVIDIA_API_KEY: raise
-            
-    # Запасной вариант NVIDIA
-    headers = {"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"}
-    payload = {
-        "model": NVIDIA_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": temperature,
-        "max_tokens": max_tokens
-    }
-    async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.post(
-            f"{NVIDIA_BASE_URL}/chat/completions",
-            json=payload,
-            headers=headers
-        )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+            raise
+
+    raise RuntimeError("AI не настроен: отсутствуют ключи NVIDIA/Groq.")
 
 
 # ── Транскрипция голосового сообщения (NVIDIA Whisper) ────────────────────────

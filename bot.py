@@ -30,6 +30,23 @@ DEFAULT_TZ = pytz.timezone(TIMEZONE)
 DAY_NAMES_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 DAY_NAMES_FULL  = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
 
+BTN_MENU = "🎮 Меню"
+BTN_CHOOSE_GROUP = "🔄 Выбрать группу"
+BTN_ADD_CYCLIC = "⚔️ Добавить регулярное задание"
+BTN_ADD_EVENT = "🔥 Добавить разовое событие"
+BTN_SETUP_OE = "🛡 Настроить ОЭ"
+BTN_MANAGE_OE = "⚙️ Управление ОЭ"
+BTN_PLAN = "📅 План на день"
+BTN_TASKS = "📋 Задания"
+BTN_SCHEDULE = "📊 Расписание"
+BTN_QUICK = "⚡ Быстрая задача"
+BTN_INSTRUCTION = "📖 Инструкция"
+
+REPLY_KB_TEXT_SET = {
+    BTN_MENU, BTN_CHOOSE_GROUP, BTN_ADD_CYCLIC, BTN_ADD_EVENT, BTN_SETUP_OE,
+    BTN_MANAGE_OE, BTN_PLAN, BTN_TASKS, BTN_SCHEDULE, BTN_QUICK, BTN_INSTRUCTION
+}
+
 # Состояния для разовых событий
 (EV_GROUP, EV_NAME, EV_DATE, EV_TIME, EV_ADMIN_NOTIFY, EV_PLAYER_NOTIFY, EV_CONFIRM) = range(10, 17)
 
@@ -90,9 +107,12 @@ def escape_md(text: str) -> str:
 
 ADMIN_REPLY_KB = ReplyKeyboardMarkup(
     [
-        [KeyboardButton("🎮 Меню"),        KeyboardButton("📅 План на день")],
-        [KeyboardButton("📋 Задания"),     KeyboardButton("📊 Расписание")],
-        [KeyboardButton("⚡ Быстрая задача")],
+        [KeyboardButton(BTN_MENU), KeyboardButton(BTN_CHOOSE_GROUP)],
+        [KeyboardButton(BTN_ADD_CYCLIC), KeyboardButton(BTN_ADD_EVENT)],
+        [KeyboardButton(BTN_SETUP_OE), KeyboardButton(BTN_MANAGE_OE)],
+        [KeyboardButton(BTN_PLAN), KeyboardButton(BTN_TASKS)],
+        [KeyboardButton(BTN_SCHEDULE), KeyboardButton(BTN_QUICK)],
+        [KeyboardButton(BTN_INSTRUCTION)],
     ],
     resize_keyboard=True,
     is_persistent=True,       # остаётся открытой всегда
@@ -130,26 +150,62 @@ async def handle_reply_kb_buttons(update: Update, context: ContextTypes.DEFAULT_
         return
     text = update.message.text
 
-    if text == "🎮 Меню":
+    if text == BTN_MENU:
         await send_admin_menu(update, context)
-    elif text == "📅 План на день":
-        # Показываем раздел плана через callback-логику
+    elif text == BTN_CHOOSE_GROUP:
+        await _show_choose_group_menu(update, context)
+    elif text == BTN_PLAN:
         context.user_data['plan_state'] = None
-        await daily_plan_menu(update, context)
-    elif text == "📋 Задания":
+        await _show_daily_plan_menu(update, context)
+    elif text == BTN_TASKS:
         await _show_list_tasks(update, context)
-    elif text == "📊 Расписание":
+    elif text == BTN_SCHEDULE:
         await cmd_schedule(update, context)
-    elif text == "⚡ Быстрая задача":
+    elif text == BTN_MANAGE_OE:
+        await _show_oe_manage(update, context)
+    elif text == BTN_INSTRUCTION:
+        await _show_instruction(update, context)
+    elif text == BTN_QUICK:
+        context.user_data['ai_quick_mode'] = True
+        if not (NVIDIA_API_KEY or GROQ_API_KEY):
+            await update.message.reply_text(
+                "⚠️ AI не настроен. Добавьте ключи, чтобы использовать быстрые задачи.",
+                parse_mode=ParseMode.HTML
+            )
+            return
         await update.message.reply_text(
             "⚡ <b>Быстрая задача</b>\n\n"
-            "Просто напишите или надиктуйте голосовое сообщение:\n\n"
+            "Напишите или надиктуйте задачу. Я сначала покажу черновик, "
+            "и сохраню только после вашего подтверждения:\n\n"
             '• <i>"Поставь Башни завтра в 15:00"</i>\n'
             '• <i>"Добавь Золото каждую среду с 20:00 до 22:30"</i>\n'
             '• <i>"План: 1. Титаны 2. Стражи 3. Башни"</i>',
             parse_mode=ParseMode.HTML
         )
-    # Если не кнопка клавиатуры — передаём в AI-обработчик
+    elif text in (BTN_ADD_EVENT, BTN_ADD_CYCLIC, BTN_SETUP_OE):
+        # Эти кнопки запускают ConversationHandler через отдельные entry_points.
+        return
+
+
+async def _show_choose_group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    chats = await _get_manageable_chats(context.bot, user_id)
+    if not chats:
+        text = "⚠️ Не найдено групп, где у вас есть права администратора."
+        if update.callback_query:
+            await update.callback_query.edit_message_text(text)
+        else:
+            await update.message.reply_text(text)
+        return
+
+    kb = [[InlineKeyboardButton(f"📌 {c['chat_title']}", callback_data=f"setgroup|{c['chat_id']}")] for c in chats]
+    kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
+    text = "📌 <b>Выберите группу:</b>"
+    markup = InlineKeyboardMarkup(kb)
+    if update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -160,7 +216,7 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c = db.get_chat(active_chat_id)
         if c: active_label = c['chat_title']
 
-    ai_badge = " 🤖" if NVIDIA_API_KEY else ""
+    ai_badge = " 🤖" if (NVIDIA_API_KEY or GROQ_API_KEY) else ""
     kb = [
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
         [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
@@ -191,10 +247,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "back":
         await send_admin_menu(update, context)
     elif action == "choose_group":
-        chats = await _get_manageable_chats(context.bot, q.from_user.id)
-        kb = [[InlineKeyboardButton(f"📌 {c['chat_title']}", callback_data=f"setgroup|{c['chat_id']}")] for c in chats]
-        kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
-        await q.edit_message_text("📌 <b>Выберите группу:</b>", reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+        await _show_choose_group_menu(update, context)
     elif action == "list_tasks":
         await _show_list_tasks(update, context)
     elif action == "oe_manage":
@@ -226,7 +279,11 @@ async def _show_instruction(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "За 30, 15 и 5 минут до того, как нужно <b>поставить задание в игре</b>, бот пришлет вам (администраторам) сообщение сюда, в личку. Вы нажимаете «Я поставил(а)», и бот сам красиво оповещает всех игроков в группе!"
     )
     kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
-    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    markup = InlineKeyboardMarkup(kb)
+    if q:
+        await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 async def setgroup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -367,7 +424,13 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
 
 async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = db.get_admin_active_chat(update.effective_user.id)
-    if not chat_id: return
+    if not chat_id:
+        msg = "⚠️ Сначала выберите группу в меню: «🔄 Выбрать группу»."
+        if update.callback_query:
+            await update.callback_query.edit_message_text(msg)
+        else:
+            await update.message.reply_text(msg)
+        return
     
     cyclic = db.get_all_cyclic_tasks(chat_id)
     events = db.get_all_event_tasks(chat_id)
@@ -391,7 +454,11 @@ async def _show_list_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text += "🛡 <b>Огненная Экспедиция (ОЭ):</b>\nЧтобы посмотреть расписание ОЭ на сегодня или управлять им, вернитесь в главное меню и нажмите <b>«⚙️ Управление ОЭ»</b>."
         
     kb = [[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]
-    await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    markup = InlineKeyboardMarkup(kb)
+    if update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 # Базовые команды группы
 async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -458,17 +525,27 @@ async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
-    
-    chat_id = db.get_admin_active_chat(q.from_user.id)
-    if not chat_id: return ConversationHandler.END
+    if q:
+        await q.answer()
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        text = "⚠️ Сначала выберите группу через кнопку «🔄 Выбрать группу»."
+        if q:
+            await q.edit_message_text(text)
+        else:
+            await update.message.reply_text(text)
+        return ConversationHandler.END
     context.user_data['ev_chat_id'] = chat_id
-    
-    await q.edit_message_text(
+
+    text = (
         "🔥 <b>Создание разового события</b>\n\n"
-        "Шаг 1: Напишите текстом <b>название события</b> (например: <i>Нашествие духов</i>):",
-        parse_mode=ParseMode.HTML
+        "Шаг 1: Напишите текстом <b>название события</b> (например: <i>Нашествие духов</i>):"
     )
+    if q:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
     return EV_NAME
 
 async def ev_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -539,9 +616,17 @@ async def ev_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
-    chat_id = db.get_admin_active_chat(q.from_user.id)
-    if not chat_id: return ConversationHandler.END
+    if q:
+        await q.answer()
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        text = "⚠️ Сначала выберите группу через кнопку «🔄 Выбрать группу»."
+        if q:
+            await q.edit_message_text(text)
+        else:
+            await update.message.reply_text(text)
+        return ConversationHandler.END
     context.user_data['cyc_chat_id'] = chat_id
     
     kb = []
@@ -553,10 +638,12 @@ async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             row = []
     if row: kb.append(row)
     
-    await q.edit_message_text(
-        "🔄 <b>Создание регулярного задания</b>\n\nШаг 1: Выберите <b>день недели</b>:",
-        reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML
-    )
+    text = "🔄 <b>Создание регулярного задания</b>\n\nШаг 1: Выберите <b>день недели</b>:"
+    markup = InlineKeyboardMarkup(kb)
+    if q:
+        await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
     return CYC_DAY
 
 async def cyc_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -597,16 +684,27 @@ OE_TASK_TYPES = ['Башни', 'Стражи', 'Титаны', 'ПВП', 'Зол
 
 async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
-    chat_id = db.get_admin_active_chat(q.from_user.id)
-    if not chat_id: return ConversationHandler.END
+    if q:
+        await q.answer()
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        text = "⚠️ Сначала выберите группу через кнопку «🔄 Выбрать группу»."
+        if q:
+            await q.edit_message_text(text)
+        else:
+            await update.message.reply_text(text)
+        return ConversationHandler.END
     context.user_data['oe_chat_id'] = chat_id
-    
-    await q.edit_message_text(
+
+    text = (
         "🛡 <b>Настройка Огненной Экспедиции (21 день)</b>\n\n"
-        "Шаг 1: Напишите дату старта ОЭ (понедельник первой недели) в формате <code>ДД.ММ.ГГГГ</code> (например: <code>15.04.2026</code>):",
-        parse_mode=ParseMode.HTML
+        "Шаг 1: Напишите дату старта ОЭ (понедельник первой недели) в формате <code>ДД.ММ.ГГГГ</code> (например: <code>15.04.2026</code>):"
     )
+    if q:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
     return OE_START_DATE
 
 async def oe_setup_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -752,10 +850,15 @@ async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    chat_id = db.get_admin_active_chat(q.from_user.id)
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
     if not chat_id:
+        msg = "⚠️ Сначала выберите группу в меню: <b>«🔄 Выбрать группу»</b>."
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]])
         if q:
-            await q.edit_message_text("⚠️ Сначала выберите группу в меню: <b>«🔄 Выбрать группу»</b>.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]]))
+            await q.edit_message_text(msg, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=markup)
         return
     
     tz = get_chat_tz(chat_id)
@@ -902,12 +1005,15 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    chat_id = db.get_admin_active_chat(q.from_user.id)
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
     if not chat_id:
-        await q.edit_message_text(
-            "⚠️ Сначала выберите группу.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]])
-        )
+        text = "⚠️ Сначала выберите группу."
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|back")]])
+        if q:
+            await q.edit_message_text(text, reply_markup=markup)
+        else:
+            await update.message.reply_text(text, reply_markup=markup)
         return
 
     # Показываем запланированные планы
@@ -934,7 +1040,11 @@ async def _show_daily_plan_menu(update: Update, context: ContextTypes.DEFAULT_TY
     ]
     kb = [row for row in kb if row]  # убираем пустые строки
 
-    await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    markup = InlineKeyboardMarkup(kb)
+    if q:
+        await q.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
 async def daily_plan_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1070,13 +1180,16 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     state = context.user_data.get('plan_state')
-    text = update.message.text
+    text = (update.message.text or "").strip()
+
+    if text in REPLY_KB_TEXT_SET:
+        return
 
     if state == 'waiting_text':
         await _process_plan_text(update, context, text)
         return
 
-    if not NVIDIA_API_KEY:
+    if not (NVIDIA_API_KEY or GROQ_API_KEY):
         return
 
     thinking_msg = await update.message.reply_text("🤖 Анализирую…")
@@ -1131,7 +1244,12 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
                          thinking_msg, chat_id: int):
     """Центральный диспетчер намерений AI."""
     intent = intent_data.get('intent', 'unknown')
-    DAY_NAMES_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    day_names_short = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    confirm_markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Сохранить", callback_data="ai_confirm|save")],
+        [InlineKeyboardButton("✏️ Уточнить запрос", callback_data="ai_confirm|edit")],
+        [InlineKeyboardButton("❌ Отмена", callback_data="ai_confirm|cancel")],
+    ])
 
     # ── Разовое событие ─────────────────────────────────────────────
     if intent == 'add_event':
@@ -1151,18 +1269,26 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
             )
             return
 
-        task_id = db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p)
+        context.user_data['pending_ai_action'] = {
+            'intent': 'add_event',
+            'chat_id': chat_id,
+            'name': name,
+            'date': date_str,
+            'time': time_str,
+            'notify_admins': notify_a,
+            'notify_players': notify_p,
+        }
         await thinking_msg.edit_text(
-            f"✅ <b>Событие добавлено!</b>\n\n"
+            f"🧠 <b>Понял задачу так:</b>\n\n"
             f"🔥 <b>{name}</b>\n"
             f"📅 {date_str} в <code>{time_str}</code>\n"
-            f"🔔 Уведомления админам: за {notify_a} минут до старта",
+            f"🔔 Админам: <code>{notify_a}</code>\n"
+            f"📣 Игрокам: <code>{notify_p}</code>\n\n"
+            "Подтверждаете сохранение?",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
-                [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
-            ])
+            reply_markup=confirm_markup
         )
+        context.user_data['ai_quick_mode'] = False
 
     # ── Цикличное задание ─────────────────────────────────────────
     elif intent == 'add_cyclic':
@@ -1174,19 +1300,32 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
         start_t = intent_data.get('start_time', '12:00')
         end_t = intent_data.get('end_time', '14:30')
 
-        db.add_cyclic_task(chat_id, day, name, start_t, end_t)
-        day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
+        try:
+            day = int(day)
+        except (TypeError, ValueError):
+            day = 0
+        if day < 0 or day > 6:
+            day = 0
+        day_name = day_names_short[day]
+
+        context.user_data['pending_ai_action'] = {
+            'intent': 'add_cyclic',
+            'chat_id': chat_id,
+            'name': name,
+            'day_of_week': day,
+            'start_time': start_t,
+            'end_time': end_t,
+        }
         await thinking_msg.edit_text(
-            f"✅ <b>Регулярное задание добавлено!</b>\n\n"
+            f"🧠 <b>Понял задачу так:</b>\n\n"
             f"⚔️ <b>{name}</b>\n"
             f"📅 Каждый <b>{day_name}</b>\n"
-            f"⏰ <code>{start_t} – {end_t}</code>",
+            f"⏰ <code>{start_t} – {end_t}</code>\n\n"
+            "Подтверждаете сохранение?",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
-                [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
-            ])
+            reply_markup=confirm_markup
         )
+        context.user_data['ai_quick_mode'] = False
 
     # ── План на день ────────────────────────────────────────────────
     elif intent == 'daily_plan':
@@ -1204,6 +1343,80 @@ async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
             '• <i>"План на день: 1. Титаны, 2. Стражи, 3. Башни"</i>',
             parse_mode=ParseMode.HTML
         )
+
+
+async def ai_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    action = q.data.split("|", 1)[1]
+    pending = context.user_data.get('pending_ai_action')
+
+    if action == "cancel":
+        context.user_data.pop('pending_ai_action', None)
+        context.user_data['ai_quick_mode'] = False
+        await q.edit_message_text("❌ Действие отменено. Ничего не сохранено.")
+        return
+
+    if action == "edit":
+        context.user_data.pop('pending_ai_action', None)
+        context.user_data['ai_quick_mode'] = True
+        await q.edit_message_text(
+            "✏️ Напишите запрос заново, я пересоберу задачу и снова покажу подтверждение."
+        )
+        return
+
+    if not pending:
+        await q.edit_message_text("⚠️ Черновик не найден. Повторите запрос.")
+        return
+
+    intent = pending.get('intent')
+    chat_id = pending.get('chat_id')
+
+    if intent == 'add_event':
+        name = pending.get('name', 'Неизвестное событие')
+        date_str = pending.get('date', '')
+        time_str = pending.get('time', '12:00')
+        notify_a = pending.get('notify_admins', '30,15,5')
+        notify_p = pending.get('notify_players', '0')
+        db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p)
+        text = (
+            f"✅ <b>Событие добавлено!</b>\n\n"
+            f"🔥 <b>{name}</b>\n"
+            f"📅 {date_str} в <code>{time_str}</code>\n"
+            f"🔔 Уведомления админам: за {notify_a} минут до старта"
+        )
+    elif intent == 'add_cyclic':
+        name = pending.get('name', 'Неизвестное задание')
+        try:
+            day = int(pending.get('day_of_week', 0))
+        except (TypeError, ValueError):
+            day = 0
+        if day < 0 or day > 6:
+            day = 0
+        start_t = pending.get('start_time', '12:00')
+        end_t = pending.get('end_time', '14:30')
+        db.add_cyclic_task(chat_id, day, name, start_t, end_t)
+        day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
+        text = (
+            f"✅ <b>Регулярное задание добавлено!</b>\n\n"
+            f"⚔️ <b>{name}</b>\n"
+            f"📅 Каждый <b>{day_name}</b>\n"
+            f"⏰ <code>{start_t} – {end_t}</code>"
+        )
+    else:
+        await q.edit_message_text("⚠️ Неизвестный тип черновика. Повторите запрос.")
+        return
+
+    context.user_data.pop('pending_ai_action', None)
+    context.user_data['ai_quick_mode'] = False
+    await q.edit_message_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
+            [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
+        ])
+    )
 
 
 async def _process_plan_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
@@ -1244,10 +1457,15 @@ async def post_init(application: Application):
     await application.bot.set_my_commands(commands)
     logger.info("Команды бота успешно обновлены.")
 
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.error("Необработанная ошибка: %s", context.error, exc_info=context.error)
+
 # ─── Точка входа ─────────────────────────────────────────────────────────────
 
 def main():
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_error_handler(on_error)
     
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setchat", cmd_setchat))
@@ -1261,8 +1479,9 @@ def main():
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
+    app.add_handler(CallbackQueryHandler(ai_confirm_callback, pattern=r"^ai_confirm\|"))
     # Кнопки постоянной клавиатуры (обрабатываются до ConvHandler, чтобы не пропустить)
-    _kb_texts = ["🎮 Меню", "📅 План на день", "📋 Задания", "📊 Расписание", "⚡ Быстрая задача"]
+    _kb_texts = [BTN_MENU, BTN_CHOOSE_GROUP, BTN_PLAN, BTN_TASKS, BTN_SCHEDULE, BTN_QUICK, BTN_MANAGE_OE, BTN_INSTRUCTION]
     import re as _re
     _kb_pattern = "^(" + "|".join(_re.escape(t) for t in _kb_texts) + ")$"
     app.add_handler(MessageHandler(
@@ -1273,7 +1492,10 @@ def main():
     app.add_handler(MessageHandler(filters.VOICE & filters.ChatType.PRIVATE, handle_admin_voice))
     
     oe_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(oe_setup_start, pattern=r"^start_oe_setup$")],
+        entry_points=[
+            CallbackQueryHandler(oe_setup_start, pattern=r"^start_oe_setup$"),
+            MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{_re.escape(BTN_SETUP_OE)}$"), oe_setup_start),
+        ],
         states={
             OE_START_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_date)],
             OE_TZ: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_tz)],
@@ -1287,7 +1509,10 @@ def main():
     app.add_handler(oe_conv)
     
     ev_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(ev_start, pattern=r"^start_add_event$")],
+        entry_points=[
+            CallbackQueryHandler(ev_start, pattern=r"^start_add_event$"),
+            MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{_re.escape(BTN_ADD_EVENT)}$"), ev_start),
+        ],
         states={
             EV_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, ev_name)],
             EV_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, ev_date)],
@@ -1299,7 +1524,10 @@ def main():
     app.add_handler(ev_conv)
 
     cyc_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(cyc_start, pattern=r"^start_add_cyclic$")],
+        entry_points=[
+            CallbackQueryHandler(cyc_start, pattern=r"^start_add_cyclic$"),
+            MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{_re.escape(BTN_ADD_CYCLIC)}$"), cyc_start),
+        ],
         states={
             CYC_DAY: [CallbackQueryHandler(cyc_day)],
             CYC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, cyc_name)],

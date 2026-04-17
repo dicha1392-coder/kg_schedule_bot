@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import pytz
 
 from database import Database
-from config import TIMEZONE
+from config import TIMEZONE, SUPERADMIN_IDS
 
 logger = logging.getLogger(__name__)
 db = Database()
@@ -18,6 +18,7 @@ class TaskScheduler:
 
     def __init__(self, bot):
         self.bot = bot
+        self.db = db
 
     # ── Основная точка входа (вызывается из job_queue) ───────────────────────
 
