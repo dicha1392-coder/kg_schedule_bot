@@ -1221,34 +1221,3 @@ class Database:
     def __getattr__(self, item):
         return getattr(self._impl, item)
 
-class Database:
-    """
-    Facade: выбирает backend по окружению.
-    - PostgreSQL если задан DATABASE_URL
-    - иначе SQLite по DB_PATH
-    Все методы делегируются в выбранный backend через __getattr__.
-    """
-    def __init__(self):
-        if DATABASE_URL:
-            self._impl = PostgresDatabase(DATABASE_URL)
-        else:
-            self._impl = SqliteDatabase(DB_PATH)
-
-    def __getattr__(self, item):
-        return getattr(self._impl, item)
-
-    """
-    Facade: РІС‹Р±РёСЂР°РµС‚ backend РїРѕ РѕРєСЂСѓР¶РµРЅРёСЋ.
-    - PostgreSQL РµСЃР»Рё Р·Р°РґР°РЅ DATABASE_URL
-    - РёРЅР°С‡Рµ SQLite РїРѕ DB_PATH
-    Р’СЃРµ РјРµС‚РѕРґС‹ РґРµР»РµРіРёСЂСѓСЋС‚СЃСЏ РІ РІС‹Р±СЂР°РЅРЅС‹Р№ backend С‡РµСЂРµР· __getattr__.
-    """
-    def __init__(self):
-        if DATABASE_URL:
-            self._impl = PostgresDatabase(DATABASE_URL)
-        else:
-            self._impl = SqliteDatabase(DB_PATH)
-
-    def __getattr__(self, item):
-        return getattr(self._impl, item)
-

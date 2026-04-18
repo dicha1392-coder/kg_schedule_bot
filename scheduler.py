@@ -9,6 +9,25 @@ logger = logging.getLogger(__name__)
 db = Database()
 
 
+def _parse_minutes_csv(raw) -> list:
+    """Парсит CSV-строку минут вида '30,15,5' в список int. Пустое/None → []."""
+    if raw is None:
+        return []
+    s = str(raw).strip()
+    if not s:
+        return []
+    out = []
+    for part in s.split(','):
+        p = part.strip()
+        if not p:
+            continue
+        try:
+            out.append(int(p))
+        except ValueError:
+            continue
+    return out
+
+
 class TaskScheduler:
     """
     Планировщик задач. Запускается через PTB JobQueue каждые 30 секунд.
@@ -35,14 +54,14 @@ class TaskScheduler:
 
             now = datetime.now(tz)
 
-            await self._check_cyclic_tasks(chat_id, now)
-            await self._check_event_tasks(chat_id, now)
-            await self._check_oe_tasks(chat_id, now)
+            await self._check_cyclic_tasks(chat_id, now, chat)
+            await self._check_event_tasks(chat_id, now, chat)
+            await self._check_oe_tasks(chat_id, now, chat)
             await self._check_daily_todos(chat_id, now, chat)
 
     # ── Цикличные задания ────────────────────────────────────────────────────
 
-    async def _check_cyclic_tasks(self, chat_id, now):
+    async def _check_cyclic_tasks(self, chat_id, now, chat_row):
         weekday = now.weekday()
         tasks = db.get_cyclic_tasks_for_day(chat_id, weekday)
 
@@ -57,18 +76,32 @@ class TaskScheduler:
                 if end_dt <= start_dt:
                     end_dt += timedelta(days=1)
 
-                minutes_to_end = (end_dt - now).total_seconds() / 60.0
-                await self._notify_admins_for_cyclic(chat_id, task, minutes_to_end, now)
+                minutes_to_end   = (end_dt   - now).total_seconds() / 60.0
+                minutes_to_start = (start_dt - now).total_seconds() / 60.0
+
+                # Админы — за N минут до КОНЦА (подготовить следующее задание)
+                await self._notify_admins_for_cyclic(chat_id, task, minutes_to_end, now, chat_row)
+                # Игроки — за N минут до СТАРТА (автоматический пост в группу)
+                await self._notify_players_for_task(
+                    chat_id, task, minutes_to_start, now, chat_row,
+                    task_type='cyclic',
+                    start_time_str=task['start_time'],
+                    thread_key='cyclic_thread_id',
+                )
 
             except Exception as e:
                 logger.error(f"[Cyclic] Ошибка задания {task.get('id')}: {e}")
 
-    async def _notify_admins_for_cyclic(self, chat_id, task, minutes_to_end, now):
+    async def _notify_admins_for_cyclic(self, chat_id, task, minutes_to_end, now, chat_row=None):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         from telegram.constants import ParseMode
 
-        thresholds = [30, 15, 5]
+        # Читаем из задачи (дефолт 30,15,5)
+        raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '30,15,5'
+        thresholds = _parse_minutes_csv(raw) or [30, 15, 5]
+
         admins = db.get_all_group_admins()
+        group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
             if thresh - 0.5 <= minutes_to_end <= thresh + 0.5:
@@ -78,7 +111,8 @@ class TaskScheduler:
 
                 conf_id = db.add_confirmation('cyclic', task['id'], chat_id, trigger_key)
                 msg = (
-                    f"⚠️ Внимание! Задание <b>{task['name']}</b> заканчивается через {thresh} мин!\n"
+                    f"🏠 Группа: <b>{group_title}</b>\n"
+                    f"⚠️ Задание <b>{task['name']}</b> заканчивается через {thresh} мин!\n"
                     f"Пора ставить следующее."
                 )
                 kb = [[InlineKeyboardButton("✅ Я принял(а), готов ставить", callback_data=f"admin_take|{conf_id}")]]
@@ -98,28 +132,34 @@ class TaskScheduler:
 
     # ── Разовые события ──────────────────────────────────────────────────────
 
-    async def _check_event_tasks(self, chat_id, now):
+    async def _check_event_tasks(self, chat_id, now, chat_row):
         events = db.get_event_tasks_for_date(chat_id, now.strftime("%d.%m.%Y"))
         for task in events:
             try:
                 h, m = map(int, task['event_time'].split(':'))
                 event_dt = now.replace(hour=h, minute=m, second=0, microsecond=0)
                 minutes_to_start = (event_dt - now).total_seconds() / 60.0
-                await self._notify_admins_for_event(chat_id, task, minutes_to_start, now)
+                # Админы — DM с кнопкой «Я принял»
+                await self._notify_admins_for_event(chat_id, task, minutes_to_start, now, chat_row)
+                # Игроки — автопост в группу
+                await self._notify_players_for_task(
+                    chat_id, task, minutes_to_start, now, chat_row,
+                    task_type='event',
+                    start_time_str=task.get('event_time', ''),
+                    thread_key='event_thread_id',
+                )
             except Exception as e:
                 logger.error(f"[Event] Ошибка события {task.get('id')}: {e}")
 
-    async def _notify_admins_for_event(self, chat_id, task, minutes_to_start, now):
+    async def _notify_admins_for_event(self, chat_id, task, minutes_to_start, now, chat_row=None):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         from telegram.constants import ParseMode
 
-        notify_str = str(task.get('admin_notify_minutes') or task.get('admin_notify') or '0')
-        try:
-            thresholds = [int(x) for x in notify_str.split(',') if x.strip()]
-        except Exception:
-            thresholds = [0]
+        raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '0'
+        thresholds = _parse_minutes_csv(raw) or [0]
 
         admins = db.get_all_group_admins()
+        group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
             if thresh - 0.5 <= minutes_to_start <= thresh + 0.5:
@@ -128,10 +168,11 @@ class TaskScheduler:
                     continue
 
                 conf_id = db.add_confirmation('event', task['id'], chat_id, trigger_key)
+                prefix = f"🏠 Группа: <b>{group_title}</b>\n"
                 if thresh > 0:
-                    msg = f"🔥 Событие <b>{task['name']}</b> начнётся через {thresh} минут!\nАдминистраторы, пора готовиться."
+                    msg = prefix + f"🔥 Событие <b>{task['name']}</b> начнётся через {thresh} минут!\nАдминистраторы, пора готовиться."
                 else:
-                    msg = f"🔥 Событие <b>{task['name']}</b> начинается ПРЯМО СЕЙЧАС!\nПодтвердите запуск."
+                    msg = prefix + f"🔥 Событие <b>{task['name']}</b> начинается ПРЯМО СЕЙЧАС!\nПодтвердите запуск."
 
                 kb = [[InlineKeyboardButton("✅ Я принял(а), готов ставить", callback_data=f"admin_take|{conf_id}")]]
 
@@ -150,7 +191,7 @@ class TaskScheduler:
 
     # ── Огненная Экспедиция ──────────────────────────────────────────────────
 
-    async def _check_oe_tasks(self, chat_id, now):
+    async def _check_oe_tasks(self, chat_id, now, chat_row):
         if db.is_oe_paused(chat_id):
             return
 
@@ -165,16 +206,27 @@ class TaskScheduler:
                 start_h, start_m = map(int, task['start_time'].split(':'))
                 start_dt = now.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
                 minutes_to_start = (start_dt - now).total_seconds() / 60.0
-                await self._notify_admins_for_oe(chat_id, task, minutes_to_start, now)
+                # Админы — DM с кнопкой
+                await self._notify_admins_for_oe(chat_id, task, minutes_to_start, now, chat_row)
+                # Игроки — автопост в OE-топик
+                await self._notify_players_for_task(
+                    chat_id, task, minutes_to_start, now, chat_row,
+                    task_type='oe',
+                    start_time_str=task.get('start_time', ''),
+                    thread_key=None,  # OE использует дефолтный чат (или cyclic_thread_id)
+                )
             except Exception as e:
                 logger.error(f"[OE] Ошибка задания OE {task.get('id')}: {e}")
 
-    async def _notify_admins_for_oe(self, chat_id, task, minutes_to_start, now):
+    async def _notify_admins_for_oe(self, chat_id, task, minutes_to_start, now, chat_row=None):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         from telegram.constants import ParseMode
 
-        thresholds = [30, 15, 5]
+        raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '30,15,5'
+        thresholds = _parse_minutes_csv(raw) or [30, 15, 5]
+
         admins = db.get_all_group_admins()
+        group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
             if thresh - 0.5 <= minutes_to_start <= thresh + 0.5:
@@ -184,6 +236,7 @@ class TaskScheduler:
 
                 conf_id = db.add_confirmation('oe', task['id'], chat_id, trigger_key)
                 msg = (
+                    f"🏠 Группа: <b>{group_title}</b>\n"
                     f"🛡 <b>Огненная Экспедиция!</b>\n"
                     f"Задание <b>{task['name']}</b> (старт в <code>{task['start_time']}</code>) "
                     f"начнётся через {thresh} мин!\n"
@@ -207,6 +260,69 @@ class TaskScheduler:
                         except Exception as e:
                             logger.warning(f"[OE] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
+
+    # ── Игроки: автопост в группу ────────────────────────────────────────────
+
+    async def _notify_players_for_task(self, chat_id, task, minutes_to_start, now, chat_row,
+                                       task_type: str, start_time_str: str, thread_key):
+        """
+        Автоматические push-уведомления игрокам в группу (без подтверждения админа).
+        Срабатывает за `player_notify_minutes` минут до старта задачи.
+        Игнорирует задачи с пустым или нулевым player_notify_minutes.
+        """
+        from telegram.constants import ParseMode
+
+        raw = task.get('player_notify_minutes') or task.get('player_notify') or ''
+        thresholds = _parse_minutes_csv(raw)
+        if not thresholds:
+            return
+
+        thread_id = None
+        if thread_key and chat_row:
+            thread_id = chat_row.get(thread_key)
+
+        emoji = {'cyclic': '⚔️', 'event': '🔥', 'oe': '🛡'}.get(task_type, '📣')
+
+        for thresh in thresholds:
+            if not (thresh - 0.5 <= minutes_to_start <= thresh + 0.5):
+                continue
+
+            trigger_key = now.strftime("%Y-%m-%d ") + f"players_{task_type}_{task['id']}_{thresh}"
+            # Переиспользуем pending_confirmations для дедупа
+            if db.get_pending_confirmations_for_task(f'players_{task_type}', task['id'], trigger_key):
+                continue
+            try:
+                db.add_confirmation(f'players_{task_type}', task['id'], chat_id, trigger_key)
+            except Exception as e:
+                logger.warning(f"[Players] add_confirmation dedup: {e}")
+
+            if thresh > 0:
+                msg = (
+                    f"{emoji} <b>{task.get('name', 'Задание')}</b>\n"
+                    f"⏰ Старт через <b>{thresh} мин</b> (в <code>{start_time_str}</code>).\n"
+                    f"Готовимся, собираемся!"
+                )
+            else:
+                msg = (
+                    f"{emoji} <b>{task.get('name', 'Задание')}</b>\n"
+                    f"🚀 Начинаем ПРЯМО СЕЙЧАС!"
+                )
+
+            try:
+                kwargs = dict(chat_id=chat_id, text=msg, parse_mode=ParseMode.HTML)
+                if thread_id:
+                    kwargs['message_thread_id'] = thread_id
+                await self.bot.send_message(**kwargs)
+                logger.info(
+                    f"[Players] {task_type} #{task['id']} '{task.get('name')}' — "
+                    f"автопост в чат {chat_id} за {thresh} мин"
+                )
+            except Exception as e:
+                logger.warning(f"[Players] не опубликовать в чат {chat_id}: {e}")
+                try:
+                    self.db.log_system_event(chat_id, None, 'players_notify_fail', e)
+                except Exception:
+                    pass
 
     # ── Планы на день (daily_todos) ──────────────────────────────────────────
 
@@ -252,8 +368,9 @@ class TaskScheduler:
 
         # Анализируем ошибки через AI
         from ai_handler import get_ai_diagnostics
+        from telegram.constants import ParseMode
         report = await get_ai_diagnostics(recent_fails)
-        
+
         if report and "ВСЁ ХОРОШО" not in report.upper():
             # Отправляем супер-админам или всем админам группы
             for admin_id in SUPERADMIN_IDS:
@@ -263,7 +380,10 @@ class TaskScheduler:
                         text=f"🤖 <b>AI-Супервизор: Обнаружены проблемы</b>\n\n{report}",
                         parse_mode=ParseMode.HTML
                     )
-                except:
+                except Exception:
                     pass
-            # Очищаем логи после успешного анализа (опционально)
-            self.db.clear_old_logs(0) 
+            # Чистим логи старше 7 дней (чтобы таблица не разрасталась, но сохраняла контекст)
+            try:
+                self.db.clear_old_logs(7)
+            except Exception as e:
+                logger.warning(f"[Supervisor] clear_old_logs failed: {e}")
