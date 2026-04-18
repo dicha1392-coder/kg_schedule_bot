@@ -1641,9 +1641,20 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
+    # ── AI визард: ожидаем ввод для редактирования поля ───────────────────────
+    wiz = context.user_data.get('ai_wizard')
+    if wiz and wiz.get('awaiting_field'):
+        handled = await _ai_wiz_handle_field_input(update, context, text)
+        if handled:
+            return
+
     state = context.user_data.get('plan_state')
     if state == 'waiting_text':
         await _process_plan_text(update, context, text)
+        return
+
+    # ── AI только по кнопке «⚡ Быстрая задача» ──────────────────────────────
+    if not context.user_data.get('ai_quick_mode'):
         return
 
     if not (NVIDIA_API_KEY or GROQ_API_KEY):
@@ -1651,14 +1662,20 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     thinking_msg = await update.message.reply_text("🤖 Анализирую…")
     try:
-        from ai_handler import analyze_intent
         chat_id = db.get_admin_active_chat(update.effective_user.id)
-        tz = get_chat_tz(chat_id) if chat_id else DEFAULT_TZ
-        today_str = datetime.now(tz).strftime("%d.%m.%Y")
-        intent_data = await analyze_intent(text, today_str)
-        await _handle_intent(update, context, intent_data, text, thinking_msg, chat_id)
+        # Инициализируем wizard state (stage=review — транскрипт-шага нет для текста)
+        context.user_data['ai_wizard'] = {
+            'stage': 'review',
+            'transcript': text,
+            'chat_id': chat_id,
+            'draft': None,
+            'awaiting_field': None,
+            'msg_id': thinking_msg.message_id,
+        }
+        await _ai_wiz_run_analyze(context, thinking_msg, text, chat_id)
     except Exception as e:
         await thinking_msg.edit_text(f"⚠️ Ошибка AI: {e}")
+        context.user_data.pop('ai_wizard', None)
 
 
 async def _taskmng_handle_text_edit(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, edit_state: dict):
@@ -1867,207 +1884,470 @@ async def handle_admin_voice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
+    # ── AI только по кнопке «⚡ Быстрая задача» ──────────────────────────────
+    if not context.user_data.get('ai_quick_mode'):
+        await update.message.reply_text(
+            "🎙 Чтобы продиктовать задачу, сначала нажмите <b>«⚡ Быстрая задача»</b> в меню.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
     thinking_msg = await update.message.reply_text("🎙 Распознаю голосовое…")
     try:
         voice = update.message.voice
         file = await context.bot.get_file(voice.file_id)
 
-        from ai_handler import transcribe_voice, analyze_intent
+        from ai_handler import transcribe_voice
         transcript = await transcribe_voice(file.file_path)
-        await thinking_msg.edit_text(
-            f"📝 Распознано: <i>{transcript}</i>\n\n🤖 Анализирую…",
-            parse_mode=ParseMode.HTML
-        )
+
         chat_id = db.get_admin_active_chat(update.effective_user.id)
-        tz = get_chat_tz(chat_id) if chat_id else DEFAULT_TZ
-        today_str = datetime.now(tz).strftime("%d.%m.%Y")
-        intent_data = await analyze_intent(transcript, today_str)
-        await _handle_intent(update, context, intent_data, transcript, thinking_msg, chat_id)
+        # Шаг 1 визарда: подтверждение транскрипции
+        context.user_data['ai_wizard'] = {
+            'stage': 'transcript',
+            'transcript': transcript,
+            'chat_id': chat_id,
+            'draft': None,
+            'awaiting_field': None,
+            'msg_id': thinking_msg.message_id,
+        }
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Всё верно, продолжить", callback_data="ai_wiz|tr_ok")],
+            [InlineKeyboardButton("🔁 Перезаписать голос",    callback_data="ai_wiz|tr_redo")],
+            [InlineKeyboardButton("❌ Отмена",                 callback_data="ai_wiz|cancel")],
+        ])
+        await thinking_msg.edit_text(
+            f"📝 <b>Распознано:</b>\n\n<i>{html.escape(transcript)}</i>\n\nВсё верно?",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
     except Exception as e:
         logger.error(f"[Voice] {e}")
         await thinking_msg.edit_text(f"⚠️ Ошибка: {e}")
+        context.user_data.pop('ai_wizard', None)
 
 
-async def _handle_intent(update: Update, context: ContextTypes.DEFAULT_TYPE,
-                         intent_data: dict, original_text: str,
-                         thinking_msg, chat_id: int):
-    """Центральный диспетчер намерений AI."""
+# ─── AI визард: пошаговое подтверждение с поштучным редактированием ─────────
+
+async def _ai_wiz_run_analyze(context: ContextTypes.DEFAULT_TYPE, msg, text: str, chat_id):
+    """Запускает analyze_intent и переходит к review-шагу визарда."""
+    from ai_handler import analyze_intent
+    tz = get_chat_tz(chat_id) if chat_id else DEFAULT_TZ
+    today_str = datetime.now(tz).strftime("%d.%m.%Y")
+    try:
+        intent_data = await analyze_intent(text, today_str)
+    except Exception as e:
+        await msg.edit_text(f"⚠️ Ошибка AI: {e}")
+        context.user_data.pop('ai_wizard', None)
+        return
+
     intent = intent_data.get('intent', 'unknown')
-    day_names_short = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
-    confirm_markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Сохранить", callback_data="ai_confirm|save")],
-        [InlineKeyboardButton("✏️ Уточнить запрос", callback_data="ai_confirm|edit")],
-        [InlineKeyboardButton("❌ Отмена", callback_data="ai_confirm|cancel")],
-    ])
-
-    # ── Разовое событие ─────────────────────────────────────────────
-    if intent == 'add_event':
-        if not chat_id:
-            await thinking_msg.edit_text("⚠️ Сначала выберите группу в меню /start.")
-            return
-        name = intent_data.get('name', 'Неизвестное событие')
-        date_str = intent_data.get('date', '')
-        time_str = intent_data.get('time', '12:00')
-        notify_a = intent_data.get('notify_admins', '30,15,5')
-        notify_p = intent_data.get('notify_players', '0')
-
-        if not date_str:
-            await thinking_msg.edit_text(
-                f"❓ Не понял дату. Уточните: \"Поставь {name} <b>завтра</b> в 15:00\"",
-                parse_mode=ParseMode.HTML
-            )
-            return
-
-        context.user_data['pending_ai_action'] = {
-            'intent': 'add_event',
-            'chat_id': chat_id,
-            'name': name,
-            'date': date_str,
-            'time': time_str,
-            'notify_admins': notify_a,
-            'notify_players': notify_p,
-        }
-        await thinking_msg.edit_text(
-            f"🧠 <b>Понял задачу так:</b>\n\n"
-            f"🔥 <b>{name}</b>\n"
-            f"📅 {date_str} в <code>{time_str}</code>\n"
-            f"🔔 Админам: <code>{notify_a}</code>\n"
-            f"📣 Игрокам: <code>{notify_p}</code>\n\n"
-            "Подтверждаете сохранение?",
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirm_markup
+    if intent == 'unknown':
+        reason = intent_data.get('reason', '')
+        hint = (
+            "🤖 Не понял запрос."
+            + (f"\n\n<i>Причина:</i> {html.escape(str(reason))}" if reason else "")
+            + "\n\nПримеры:\n"
+            '• <i>"Поставь Башни завтра в 15:00"</i>\n'
+            '• <i>"Добавь Золото каждую среду с 20:00 до 22:30"</i>\n'
+            '• <i>"План на день: 1. Титаны 2. Стражи 3. Башни"</i>\n\n'
+            "Нажмите <b>«⚡ Быстрая задача»</b> и попробуйте ещё раз."
         )
+        await msg.edit_text(hint, parse_mode=ParseMode.HTML)
+        context.user_data.pop('ai_wizard', None)
         context.user_data['ai_quick_mode'] = False
+        return
 
-    # ── Цикличное задание ─────────────────────────────────────────
+    # Для задач нужен активный чат (кроме daily_plan, который тоже привязан к чату)
+    if not chat_id:
+        await msg.edit_text("⚠️ Сначала выберите группу в меню /start.")
+        context.user_data.pop('ai_wizard', None)
+        return
+
+    # Нормализация и дефолты
+    draft = {'intent': intent}
+    if intent == 'add_event':
+        draft['name']           = intent_data.get('name', 'Событие')
+        draft['date']           = intent_data.get('date', '')
+        draft['time']           = intent_data.get('time', '12:00')
+        draft['notify_admins']  = intent_data.get('notify_admins', '30,15,5')
+        draft['notify_players'] = intent_data.get('notify_players', '0')
     elif intent == 'add_cyclic':
-        if not chat_id:
-            await thinking_msg.edit_text("⚠️ Сначала выберите группу в меню /start.")
-            return
-        name = intent_data.get('name', 'Неизвестное задание')
-        day = intent_data.get('day_of_week', 0)
-        start_t = intent_data.get('start_time', '12:00')
-        end_t = intent_data.get('end_time', '14:30')
-
         try:
-            day = int(day)
+            day = int(intent_data.get('day_of_week', 0))
         except (TypeError, ValueError):
             day = 0
         if day < 0 or day > 6:
             day = 0
-        day_name = day_names_short[day]
-
-        context.user_data['pending_ai_action'] = {
-            'intent': 'add_cyclic',
-            'chat_id': chat_id,
-            'name': name,
-            'day_of_week': day,
-            'start_time': start_t,
-            'end_time': end_t,
-        }
-        await thinking_msg.edit_text(
-            f"🧠 <b>Понял задачу так:</b>\n\n"
-            f"⚔️ <b>{name}</b>\n"
-            f"📅 Каждый <b>{day_name}</b>\n"
-            f"⏰ <code>{start_t} – {end_t}</code>\n\n"
-            "Подтверждаете сохранение?",
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirm_markup
-        )
-        context.user_data['ai_quick_mode'] = False
-
-    # ── План на день ────────────────────────────────────────────────
+        draft['name']           = intent_data.get('name', 'Задание')
+        draft['day_of_week']    = day
+        draft['start_time']     = intent_data.get('start_time', '12:00')
+        draft['end_time']       = intent_data.get('end_time', '14:30')
+        draft['notify_admins']  = intent_data.get('notify_admins', '30,15,5')
+        draft['notify_players'] = intent_data.get('notify_players', '0')
     elif intent == 'daily_plan':
-        publish_time = intent_data.get('publish_time') or '08:00'
-        plan_text = intent_data.get('content') or original_text
-        await thinking_msg.delete()
-        await _save_plan_and_confirm(update, context, plan_text, publish_time)
+        draft['content']        = intent_data.get('content', '')
+        draft['publish_time']   = intent_data.get('publish_time') or '08:00'
 
-    # ── Непонятно ─────────────────────────────────────────────────
+    wiz = context.user_data.get('ai_wizard') or {}
+    wiz['stage'] = 'review'
+    wiz['draft'] = draft
+    wiz['chat_id'] = chat_id
+    wiz['msg_id'] = msg.message_id
+    context.user_data['ai_wizard'] = wiz
+
+    await _ai_wiz_render_review(context, msg)
+
+
+def _ai_wiz_render_review_text(draft: dict):
+    """Строит текст и клавиатуру review-шага для draft."""
+    intent = draft.get('intent')
+    if intent == 'add_event':
+        name = draft.get('name', '?')
+        date_str = draft.get('date', '?')
+        time_str = draft.get('time', '?')
+        notify_a = draft.get('notify_admins', '30,15,5')
+        notify_p = draft.get('notify_players', '0')
+        lines = [
+            "🧠 <b>Черновик разового события</b>",
+            "",
+            f"🔥 <b>Название:</b> {html.escape(str(name))}",
+            f"📅 <b>Дата:</b> {html.escape(str(date_str)) if date_str else '<i>не указана</i>'}",
+            f"⏰ <b>Время:</b> {html.escape(str(time_str))}",
+            f"🔔 <b>Уведомления админам (мин):</b> <code>{html.escape(str(notify_a))}</code>",
+            f"📣 <b>Уведомления игрокам (мин):</b> <code>{html.escape(str(notify_p))}</code>",
+            "",
+            "Проверьте каждое поле. Нажмите «✏️» для изменения.",
+        ]
+        kb = [
+            [InlineKeyboardButton("✏️ Название",               callback_data="ai_wiz|edit|name")],
+            [InlineKeyboardButton("✏️ Дата",                   callback_data="ai_wiz|edit|date")],
+            [InlineKeyboardButton("✏️ Время",                  callback_data="ai_wiz|edit|time")],
+            [InlineKeyboardButton("✏️ Уведомления админам",    callback_data="ai_wiz|edit|notify_admins")],
+            [InlineKeyboardButton("✏️ Уведомления игрокам",    callback_data="ai_wiz|edit|notify_players")],
+            [InlineKeyboardButton("✅ Сохранить",               callback_data="ai_wiz|save")],
+            [InlineKeyboardButton("❌ Отмена",                  callback_data="ai_wiz|cancel")],
+        ]
+    elif intent == 'add_cyclic':
+        name = draft.get('name', '?')
+        day = int(draft.get('day_of_week', 0) or 0)
+        if day < 0 or day > 6:
+            day = 0
+        day_name = DAY_NAMES_FULL[day]
+        start_t = draft.get('start_time', '?')
+        end_t = draft.get('end_time', '?')
+        notify_a = draft.get('notify_admins', '30,15,5')
+        notify_p = draft.get('notify_players', '0')
+        lines = [
+            "🧠 <b>Черновик регулярного задания</b>",
+            "",
+            f"⚔️ <b>Название:</b> {html.escape(str(name))}",
+            f"📅 <b>День недели:</b> {day_name}",
+            f"🟢 <b>Старт:</b> {html.escape(str(start_t))}",
+            f"🔴 <b>Конец:</b> {html.escape(str(end_t))}",
+            f"🔔 <b>Уведомления админам (мин):</b> <code>{html.escape(str(notify_a))}</code>",
+            f"📣 <b>Уведомления игрокам (мин):</b> <code>{html.escape(str(notify_p))}</code>",
+            "",
+            "Проверьте каждое поле. Нажмите «✏️» для изменения.",
+        ]
+        kb = [
+            [InlineKeyboardButton("✏️ Название",               callback_data="ai_wiz|edit|name")],
+            [InlineKeyboardButton("✏️ День недели",            callback_data="ai_wiz|edit|day_of_week")],
+            [InlineKeyboardButton("✏️ Время старта",           callback_data="ai_wiz|edit|start_time")],
+            [InlineKeyboardButton("✏️ Время конца",            callback_data="ai_wiz|edit|end_time")],
+            [InlineKeyboardButton("✏️ Уведомления админам",    callback_data="ai_wiz|edit|notify_admins")],
+            [InlineKeyboardButton("✏️ Уведомления игрокам",    callback_data="ai_wiz|edit|notify_players")],
+            [InlineKeyboardButton("✅ Сохранить",               callback_data="ai_wiz|save")],
+            [InlineKeyboardButton("❌ Отмена",                  callback_data="ai_wiz|cancel")],
+        ]
+    elif intent == 'daily_plan':
+        content = draft.get('content', '')
+        publish_time = draft.get('publish_time', '08:00')
+        preview = content[:400] + ("…" if len(content) > 400 else "")
+        lines = [
+            "📋 <b>Черновик плана на день</b>",
+            "",
+            f"⏰ <b>Время публикации:</b> {html.escape(str(publish_time))}",
+            "",
+            "<b>Текст плана:</b>",
+            html.escape(preview) if preview else "<i>пусто</i>",
+            "",
+            "Проверьте поля. Нажмите «✏️» для изменения.",
+        ]
+        kb = [
+            [InlineKeyboardButton("✏️ Время публикации",       callback_data="ai_wiz|edit|publish_time")],
+            [InlineKeyboardButton("✏️ Текст плана",            callback_data="ai_wiz|edit|content")],
+            [InlineKeyboardButton("✅ Сохранить",               callback_data="ai_wiz|save")],
+            [InlineKeyboardButton("❌ Отмена",                  callback_data="ai_wiz|cancel")],
+        ]
     else:
-        await thinking_msg.edit_text(
-            "🤖 Не понял запрос. Примеры быстрых команд:\n\n"
-            '• <i>"Поставь Башни завтра в 15:00"</i>\n'
-            '• <i>"Добавь Золото каждую среду с 20:00 до 22:30"</i>\n'
-            '• <i>"План на день: 1. Титаны, 2. Стражи, 3. Башни"</i>',
-            parse_mode=ParseMode.HTML
+        lines = ["⚠️ Неизвестный тип задачи."]
+        kb = [[InlineKeyboardButton("❌ Закрыть", callback_data="ai_wiz|cancel")]]
+    return "\n".join(lines), InlineKeyboardMarkup(kb)
+
+
+async def _ai_wiz_render_review(context: ContextTypes.DEFAULT_TYPE, msg):
+    wiz = context.user_data.get('ai_wizard') or {}
+    draft = wiz.get('draft') or {}
+    text, markup = _ai_wiz_render_review_text(draft)
+    try:
+        await msg.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    except Exception as e:
+        logger.warning(f"[ai_wiz] edit failed: {e}")
+
+
+def _ai_wiz_field_label(field: str) -> str:
+    return {
+        'name':           'название',
+        'date':           'дата',
+        'time':           'время',
+        'day_of_week':    'день недели',
+        'start_time':     'время старта',
+        'end_time':       'время конца',
+        'notify_admins':  'уведомления админам',
+        'notify_players': 'уведомления игрокам',
+        'content':        'текст плана',
+        'publish_time':   'время публикации',
+    }.get(field, field)
+
+
+def _ai_wiz_field_hint(field: str) -> str:
+    return {
+        'date':           'Формат: <code>ДД.ММ.ГГГГ</code>. Пример: <code>25.12.2026</code>',
+        'time':           'Формат: <code>ЧЧ:ММ</code>. Пример: <code>15:00</code>',
+        'day_of_week':    'Число от 0 до 6: <code>0</code>=Пн, <code>1</code>=Вт, <code>2</code>=Ср, <code>3</code>=Чт, <code>4</code>=Пт, <code>5</code>=Сб, <code>6</code>=Вс',
+        'start_time':     'Формат: <code>ЧЧ:ММ</code>. Пример: <code>20:00</code>',
+        'end_time':       'Формат: <code>ЧЧ:ММ</code>. Пример: <code>22:30</code>',
+        'notify_admins':  'Минуты до старта через запятую. Пример: <code>30,15,5</code>',
+        'notify_players': 'Минуты до старта через запятую. <code>0</code> = в момент старта. Пример: <code>10,0</code>',
+        'publish_time':   'Формат: <code>ЧЧ:ММ</code>. Пример: <code>08:00</code>',
+        'name':           'Любой текст',
+        'content':        'Любой текст плана (поддерживается HTML: &lt;b&gt;, &lt;i&gt;)',
+    }.get(field, '')
+
+
+def _ai_wiz_validate_field(field: str, raw: str):
+    """Возвращает распарсенное значение или бросает ValueError."""
+    raw = raw.strip()
+    if field in ('name', 'content'):
+        if not raw:
+            raise ValueError("Пустое значение")
+        return raw
+    if field == 'date':
+        dt = datetime.strptime(raw, "%d.%m.%Y")
+        return dt.strftime("%d.%m.%Y")
+    if field in ('time', 'start_time', 'end_time', 'publish_time'):
+        dt = datetime.strptime(raw, "%H:%M")
+        return dt.strftime("%H:%M")
+    if field == 'day_of_week':
+        v = int(raw)
+        if v < 0 or v > 6:
+            raise ValueError("Должно быть 0..6")
+        return v
+    if field in ('notify_admins', 'notify_players'):
+        parts = [p.strip() for p in raw.split(',') if p.strip()]
+        if not parts:
+            raise ValueError("Пусто")
+        nums = []
+        for p in parts:
+            n = int(p)
+            if n < 0 or n > 1440:
+                raise ValueError("Минуты: 0..1440")
+            nums.append(n)
+        return ",".join(str(n) for n in nums)
+    return raw
+
+
+async def _ai_wiz_handle_field_input(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
+    """Обработка текстового ввода нового значения для поля визарда."""
+    wiz = context.user_data.get('ai_wizard') or {}
+    field = wiz.get('awaiting_field')
+    if not field:
+        return False
+    try:
+        value = _ai_wiz_validate_field(field, text)
+    except Exception as e:
+        await update.message.reply_text(
+            f"⚠️ Неверный формат: {e}. Попробуйте ещё раз или нажмите «⬅️ Назад».",
+            parse_mode=ParseMode.HTML,
         )
+        return True
+
+    draft = wiz.get('draft') or {}
+    draft[field] = value
+    wiz['draft'] = draft
+    wiz['awaiting_field'] = None
+    context.user_data['ai_wizard'] = wiz
+
+    # Перерисовываем review в исходном сообщении
+    msg_id = wiz.get('msg_id')
+    chat_id = update.effective_chat.id
+    review_text, markup = _ai_wiz_render_review_text(draft)
+    if msg_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=msg_id,
+                text=review_text, parse_mode=ParseMode.HTML, reply_markup=markup,
+            )
+            return True
+        except Exception as e:
+            logger.warning(f"[ai_wiz] re-render failed: {e}")
+    # Fallback: новое сообщение
+    new_msg = await update.message.reply_text(review_text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    wiz['msg_id'] = new_msg.message_id
+    context.user_data['ai_wizard'] = wiz
+    return True
 
 
-async def ai_confirm_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    action = q.data.split("|", 1)[1]
-    pending = context.user_data.get('pending_ai_action')
-
-    if action == "cancel":
-        context.user_data.pop('pending_ai_action', None)
-        context.user_data['ai_quick_mode'] = False
-        await q.edit_message_text("❌ Действие отменено. Ничего не сохранено.")
-        return
-
-    if action == "edit":
-        context.user_data.pop('pending_ai_action', None)
-        context.user_data['ai_quick_mode'] = True
-        await q.edit_message_text(
-            "✏️ Напишите запрос заново, я пересоберу задачу и снова покажу подтверждение."
-        )
-        return
-
-    if not pending:
-        await q.edit_message_text("⚠️ Черновик не найден. Повторите запрос.")
-        return
-
-    intent = pending.get('intent')
-    chat_id = pending.get('chat_id')
+async def _ai_wiz_save(context: ContextTypes.DEFAULT_TYPE, q) -> None:
+    wiz = context.user_data.get('ai_wizard') or {}
+    draft = wiz.get('draft') or {}
+    intent = draft.get('intent')
+    chat_id = wiz.get('chat_id')
     actor_id = q.from_user.id
     actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
 
     if intent == 'add_event':
-        name = pending.get('name', 'Неизвестное событие')
-        date_str = pending.get('date', '')
-        time_str = pending.get('time', '12:00')
-        notify_a = pending.get('notify_admins', '30,15,5')
-        notify_p = pending.get('notify_players', '0')
-        db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p, actor_user_id=actor_id, actor_name=actor_name)
+        name = draft.get('name', 'Событие')
+        date_str = draft.get('date', '')
+        time_str = draft.get('time', '12:00')
+        notify_a = draft.get('notify_admins', '30,15,5')
+        notify_p = draft.get('notify_players', '0')
+        if not date_str:
+            await q.edit_message_text("⚠️ Дата не указана. Нажмите «✏️ Дата» и введите вручную.")
+            return
+        chat_title = _get_chat_title_safe(chat_id)
+        db.add_event_task(chat_id, name, date_str, time_str, notify_a, notify_p,
+                          actor_user_id=actor_id, actor_name=actor_name)
         text = (
             f"✅ <b>Событие добавлено!</b>\n\n"
-            f"🔥 <b>{name}</b>\n"
-            f"📅 {date_str} в <code>{time_str}</code>\n"
-            f"🔔 Уведомления админам: за {notify_a} минут до старта"
+            f"👥 <b>Группа:</b> {html.escape(chat_title)}\n"
+            f"🔥 <b>{html.escape(name)}</b>\n"
+            f"📅 {html.escape(date_str)} в <code>{html.escape(time_str)}</code>\n"
+            f"🔔 Уведомления админам (мин): <code>{html.escape(notify_a)}</code>\n"
+            f"📣 Уведомления игрокам (мин): <code>{html.escape(notify_p)}</code>"
         )
     elif intent == 'add_cyclic':
-        name = pending.get('name', 'Неизвестное задание')
+        name = draft.get('name', 'Задание')
         try:
-            day = int(pending.get('day_of_week', 0))
+            day = int(draft.get('day_of_week', 0))
         except (TypeError, ValueError):
             day = 0
         if day < 0 or day > 6:
             day = 0
-        start_t = pending.get('start_time', '12:00')
-        end_t = pending.get('end_time', '14:30')
-        db.add_cyclic_task(chat_id, day, name, start_t, end_t, actor_user_id=actor_id, actor_name=actor_name)
-        day_name = DAY_NAMES_SHORT[day] if 0 <= day <= 6 else str(day)
+        start_t = draft.get('start_time', '12:00')
+        end_t = draft.get('end_time', '14:30')
+        notify_a = draft.get('notify_admins', '30,15,5')
+        notify_p = draft.get('notify_players', '0')
+        chat_title = _get_chat_title_safe(chat_id)
+        db.add_cyclic_task(chat_id, day, name, start_t, end_t,
+                           admin_notify=notify_a, player_notify=notify_p,
+                           actor_user_id=actor_id, actor_name=actor_name)
+        day_name = DAY_NAMES_SHORT[day]
         text = (
             f"✅ <b>Регулярное задание добавлено!</b>\n\n"
-            f"⚔️ <b>{name}</b>\n"
+            f"👥 <b>Группа:</b> {html.escape(chat_title)}\n"
+            f"⚔️ <b>{html.escape(name)}</b>\n"
             f"📅 Каждый <b>{day_name}</b>\n"
-            f"⏰ <code>{start_t} – {end_t}</code>"
+            f"⏰ <code>{html.escape(start_t)} – {html.escape(end_t)}</code>\n"
+            f"🔔 Уведомления админам (мин): <code>{html.escape(notify_a)}</code>\n"
+            f"📣 Уведомления игрокам (мин): <code>{html.escape(notify_p)}</code>"
         )
+    elif intent == 'daily_plan':
+        plan_text = draft.get('content', '') or wiz.get('transcript', '')
+        publish_time = draft.get('publish_time', '08:00')
+        context.user_data.pop('ai_wizard', None)
+        context.user_data['ai_quick_mode'] = False
+        # Передаём chat_id плана, чтобы downstream-логика использовала нужный чат
+        context.user_data['plan_chat_id'] = chat_id
+        await _save_plan_and_confirm(q, context, plan_text, publish_time)
+        return
     else:
-        await q.edit_message_text("⚠️ Неизвестный тип черновика. Повторите запрос.")
+        await q.edit_message_text("⚠️ Неизвестный тип черновика.")
+        context.user_data.pop('ai_wizard', None)
         return
 
-    context.user_data.pop('pending_ai_action', None)
+    context.user_data.pop('ai_wizard', None)
     context.user_data['ai_quick_mode'] = False
     await q.edit_message_text(
         text,
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("📋 Список заданий", callback_data="menu|list_tasks")],
-            [InlineKeyboardButton("🏠 Главное меню", callback_data="menu|back")]
+            [InlineKeyboardButton("🏠 Главное меню",   callback_data="menu|back")],
         ])
     )
+
+
+def _get_chat_title_safe(chat_id) -> str:
+    try:
+        row = db.get_chat(chat_id) if chat_id else None
+        if row and row.get('chat_title'):
+            return str(row['chat_title'])
+    except Exception:
+        pass
+    return str(chat_id) if chat_id else "—"
+
+
+async def ai_wizard_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    parts = q.data.split("|")
+    action = parts[1] if len(parts) > 1 else ""
+    wiz = context.user_data.get('ai_wizard')
+
+    if action == "cancel":
+        context.user_data.pop('ai_wizard', None)
+        context.user_data['ai_quick_mode'] = False
+        await q.edit_message_text("❌ Отменено. Ничего не сохранено.")
+        return
+
+    if not wiz:
+        await q.edit_message_text("⚠️ Черновик не найден. Нажмите «⚡ Быстрая задача» заново.")
+        return
+
+    if action == "tr_ok":
+        # Подтверждение транскрипции → переход к анализу
+        transcript = wiz.get('transcript', '')
+        chat_id = wiz.get('chat_id')
+        try:
+            await q.edit_message_text("🤖 Анализирую запрос…")
+        except Exception:
+            pass
+        await _ai_wiz_run_analyze(context, q.message, transcript, chat_id)
+        return
+
+    if action == "tr_redo":
+        # Сбросить wizard, но оставить quick_mode включённым для новой попытки
+        context.user_data.pop('ai_wizard', None)
+        context.user_data['ai_quick_mode'] = True
+        await q.edit_message_text("🎙 Надиктуйте задачу ещё раз.")
+        return
+
+    if action == "edit" and len(parts) >= 3:
+        field = parts[2]
+        wiz['awaiting_field'] = field
+        context.user_data['ai_wizard'] = wiz
+        label = _ai_wiz_field_label(field)
+        hint = _ai_wiz_field_hint(field)
+        await q.edit_message_text(
+            f"✏️ <b>Введите новое значение для поля «{label}»:</b>\n\n{hint}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ Назад к черновику", callback_data="ai_wiz|back_review")],
+                [InlineKeyboardButton("❌ Отмена",             callback_data="ai_wiz|cancel")],
+            ])
+        )
+        return
+
+    if action == "back_review":
+        wiz['awaiting_field'] = None
+        context.user_data['ai_wizard'] = wiz
+        await _ai_wiz_render_review(context, q.message)
+        return
+
+    if action == "save":
+        await _ai_wiz_save(context, q)
+        return
 
 
 async def _process_plan_text(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
@@ -2130,7 +2410,7 @@ def main():
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
-    app.add_handler(CallbackQueryHandler(ai_confirm_callback, pattern=r"^ai_confirm\|"))
+    app.add_handler(CallbackQueryHandler(ai_wizard_callback, pattern=r"^ai_wiz\|"))
     app.add_handler(CallbackQueryHandler(task_manager_callback, pattern=r"^taskmng\|"))
     app.add_handler(CallbackQueryHandler(instruction_callback, pattern=r"^instr\|"))
     # Кнопки постоянной клавиатуры (обрабатываются до ConvHandler, чтобы не пропустить)
