@@ -52,7 +52,7 @@ REPLY_KB_TEXT_SET = {
 (EV_GROUP, EV_NAME, EV_DATE, EV_TIME, EV_ADMIN_NOTIFY, EV_PLAYER_NOTIFY, EV_CONFIRM) = range(10, 17)
 
 # Состояния для цикличных событий
-(CYC_GROUP, CYC_DAY, CYC_NAME, CYC_START, CYC_END, CYC_CONFIRM) = range(20, 26)
+(CYC_GROUP, CYC_DAY, CYC_NAME, CYC_START, CYC_END, CYC_ADMIN_NOTIFY, CYC_PLAYER_NOTIFY, CYC_CONFIRM) = range(20, 28)
 
 # ─── Права и Утилиты ──────────────────────────────────────────────────────────
 
@@ -1100,20 +1100,59 @@ async def cyc_start_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return CYC_END
 
 async def cyc_end_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data['cyc_end'] = update.message.text.strip()
+    kb = [
+        [InlineKeyboardButton("За 30, 15 и 5 минут до конца", callback_data="30,15,5")],
+        [InlineKeyboardButton("Только за 5 минут до конца", callback_data="5")],
+        [InlineKeyboardButton("Без уведомлений админам", callback_data="0")],
+    ]
+    await update.message.reply_text(
+        "Шаг 5: Выберите <b>время уведомлений админам</b> (до КОНЦА задания — пора ставить следующее):",
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode=ParseMode.HTML,
+    )
+    return CYC_ADMIN_NOTIFY
+
+async def cyc_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    context.user_data['cyc_admin_notif'] = q.data
+    kb = [
+        [InlineKeyboardButton("Без уведомлений игрокам", callback_data="")],
+        [InlineKeyboardButton("За 15 мин до старта", callback_data="15")],
+        [InlineKeyboardButton("За 15 мин и в момент старта", callback_data="15,0")],
+        [InlineKeyboardButton("Только в момент старта", callback_data="0")],
+    ]
+    await q.edit_message_text(
+        "Шаг 6: Выберите <b>время уведомлений игрокам</b> (автопост в группу до СТАРТА):",
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode=ParseMode.HTML,
+    )
+    return CYC_PLAYER_NOTIFY
+
+async def cyc_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    context.user_data['cyc_player_notif'] = q.data  # пустая строка = без уведомлений
+
     ud = context.user_data
-    actor_id = update.effective_user.id
-    actor_name = update.effective_user.full_name or update.effective_user.username or f"ID:{actor_id}"
+    actor_id = q.from_user.id
+    actor_name = q.from_user.full_name or q.from_user.username or f"ID:{actor_id}"
     db.add_cyclic_task(
         ud['cyc_chat_id'],
         ud['cyc_day'],
         ud['cyc_name'],
         ud['cyc_start'],
-        update.message.text.strip(),
+        ud['cyc_end'],
+        admin_notify=ud.get('cyc_admin_notif', '30,15,5'),
+        player_notify=ud.get('cyc_player_notif', ''),
         actor_user_id=actor_id,
         actor_name=actor_name,
     )
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
-    await update.message.reply_text("✅ Регулярное задание сохранено!", reply_markup=InlineKeyboardMarkup(kb))
+    await q.edit_message_text("✅ Регулярное задание сохранено!", reply_markup=InlineKeyboardMarkup(kb))
     return ConversationHandler.END
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2466,6 +2505,8 @@ def main():
             CYC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, cyc_name)],
             CYC_START: [MessageHandler(filters.TEXT & ~filters.COMMAND, cyc_start_time)],
             CYC_END: [MessageHandler(filters.TEXT & ~filters.COMMAND, cyc_end_time)],
+            CYC_ADMIN_NOTIFY: [CallbackQueryHandler(cyc_admin_notify)],
+            CYC_PLAYER_NOTIFY: [CallbackQueryHandler(cyc_player_notify)],
         },
         fallbacks=[CommandHandler("cancel", cancel), CommandHandler("start", cancel)]
     )
