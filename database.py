@@ -564,6 +564,13 @@ class SqliteDatabase:
         self.conn.execute("DELETE FROM oe_tasks WHERE chat_id = ?", (chat_id,))
         self.conn.commit()
 
+    def delete_oe_tasks_by_day_range(self, chat_id: int, day_from: int, day_to: int):
+        self.conn.execute(
+            "DELETE FROM oe_tasks WHERE chat_id = ? AND day_num BETWEEN ? AND ?",
+            (chat_id, day_from, day_to)
+        )
+        self.conn.commit()
+
     def get_oe_tasks_for_date(self, chat_id: int, task_date: str):
         cur = self.conn.execute(
             "SELECT * FROM oe_tasks WHERE chat_id = ? AND task_date = ? AND status != 'skipped' ORDER BY start_time ASC",
@@ -1119,6 +1126,12 @@ class PostgresDatabase:
 
     def clear_oe_tasks(self, chat_id: int):
         self._execute("DELETE FROM oe_tasks WHERE chat_id=%s", (chat_id,))
+
+    def delete_oe_tasks_by_day_range(self, chat_id: int, day_from: int, day_to: int):
+        self._execute(
+            "DELETE FROM oe_tasks WHERE chat_id=%s AND day_num BETWEEN %s AND %s",
+            (chat_id, day_from, day_to),
+        )
 
     def get_oe_tasks_for_date(self, chat_id: int, task_date: str):
         return self._fetchall(

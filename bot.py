@@ -151,11 +151,10 @@ def escape_html(text: str) -> str:
 ADMIN_REPLY_KB = ReplyKeyboardMarkup(
     [
         [KeyboardButton(BTN_MENU), KeyboardButton(BTN_CHOOSE_GROUP)],
-        [KeyboardButton(BTN_ADD_CYCLIC), KeyboardButton(BTN_ADD_EVENT)],
-        [KeyboardButton(BTN_SETUP_OE), KeyboardButton(BTN_MANAGE_OE)],
-        [KeyboardButton(BTN_PLAN), KeyboardButton(BTN_TASKS)],
-        [KeyboardButton(BTN_SCHEDULE), KeyboardButton(BTN_QUICK)],
-        [KeyboardButton(BTN_INSTRUCTION)],
+        [KeyboardButton(BTN_ADD_EVENT), KeyboardButton(BTN_SETUP_OE)],
+        [KeyboardButton(BTN_MANAGE_OE), KeyboardButton(BTN_TASKS)],
+        [KeyboardButton(BTN_PLAN), KeyboardButton(BTN_SCHEDULE)],
+        [KeyboardButton(BTN_QUICK), KeyboardButton(BTN_INSTRUCTION)],
     ],
     resize_keyboard=True,
     is_persistent=True,       # остаётся открытой всегда
@@ -287,10 +286,9 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ai_badge = " 🤖" if (NVIDIA_API_KEY or GROQ_API_KEY) else ""
     kb = [
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
-        [InlineKeyboardButton("⚔️ Добавить регулярное задание", callback_data="start_add_cyclic")],
+        [InlineKeyboardButton("🛡 Настроить ОЭ (21 день)", callback_data="start_oe_setup")],
+        [InlineKeyboardButton("⚙️ Управление ОЭ (редактор/пауза)", callback_data="menu|oe_manage")],
         [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
-        [InlineKeyboardButton("🛡 Настроить Огненную Экспедицию (ОЭ)", callback_data="start_oe_setup")],
-        [InlineKeyboardButton("⚙️ Управление ОЭ (Расписание/Пауза)", callback_data="menu|oe_manage")],
         [InlineKeyboardButton(f"📅 План на день{ai_badge}", callback_data="menu|daily_plan")],
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
         [InlineKeyboardButton("📖 Инструкция по настройке", callback_data="menu|instruction")],
@@ -337,9 +335,8 @@ async def _show_instruction(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("2) Права администратора", callback_data="instr|rights")],
         [InlineKeyboardButton("3) Выбрать группу в личке", callback_data="instr|choose_group")],
         [InlineKeyboardButton("Топики / Темы (Forums)", callback_data="instr|topics")],
-        [InlineKeyboardButton("Регулярные задания", callback_data="instr|cyclic")],
+        [InlineKeyboardButton("ОЭ (настройка/редактор/пауза)", callback_data="instr|oe")],
         [InlineKeyboardButton("Разовые события", callback_data="instr|event")],
-        [InlineKeyboardButton("ОЭ (настройка/пауза)", callback_data="instr|oe")],
         [InlineKeyboardButton("План на день", callback_data="instr|plan")],
         [InlineKeyboardButton("Быстрые AI-команды", callback_data="instr|ai")],
         [InlineKeyboardButton("Не приходят уведомления (частые причины)", callback_data="instr|notify_issues")],
@@ -403,15 +400,6 @@ async def instruction_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             "- Зайдите в тему для разовых событий → напишите <code>/set_event_topic</code>\n\n"
             "Так бот будет публиковать разные уведомления в разные темы."
         ),
-        "cyclic": (
-            "<b>Регулярные задания</b>\n\n"
-            "В личке:\n"
-            "1. Нажмите <b>«⚔️ Добавить регулярное задание»</b>\n"
-            "2. Выберите день недели\n"
-            "3. Укажите название\n"
-            "4. Укажите время начала и окончания\n\n"
-            "Уведомления админам приходят заранее, чтобы вы успели поставить следующее задание в игре."
-        ),
         "event": (
             "<b>Разовые события</b>\n\n"
             "В личке:\n"
@@ -423,13 +411,20 @@ async def instruction_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             "Если событие отменилось — откройте <b>«📋 Задания»</b> и удалите его."
         ),
         "oe": (
-            "<b>Огненная Экспедиция (ОЭ)</b>\n\n"
-            "Настройка (в личке):\n"
-            "1. Нажмите <b>«🛡 Настроить ОЭ»</b>\n"
+            "<b>Огненная Экспедиция (ОЭ) — основа расписания</b>\n\n"
+            "ОЭ = еженедельные задания альянса на 21 день. Это и есть «регулярные задания».\n\n"
+            "<b>Первая настройка (в личке):</b>\n"
+            "1. Нажмите «🛡 Настроить ОЭ»\n"
             "2. Введите дату старта (понедельник)\n"
-            "3. Настройте таймзону и последовательности\n\n"
-            "Управление:\n"
-            "- <b>«⚙️ Управление ОЭ»</b> → пауза/возобновление/удаление задания на сегодня."
+            "3. Часовой пояс (или «ок» — оставить текущий)\n"
+            "4. Время начала и последовательность для <b>первых 6 дней</b>\n"
+            "5. Время начала и последовательность для <b>остальных 15 дней</b>\n\n"
+            "<b>Редактирование (меню «⚙️ Управление ОЭ»):</b>\n"
+            "• «✏️ Шаблон первых 6 дней» — поменять время/набор заданий для дней 1–6\n"
+            "• «✏️ Шаблон дней 7–21» — поменять для недель 2–3\n"
+            "• «📅 Выбрать день» — точечно править задания конкретного дня (время, уведомления, статус)\n"
+            "• «📋 Все задания (21 день)» — полный список с редактором\n"
+            "• «⏸ Пауза» / «▶️ Возобновить» — военное положение с пересчётом"
         ),
         "plan": (
             "<b>План на день</b>\n\n"
@@ -632,7 +627,6 @@ async def _taskmng_show_home(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await send_admin_menu(update, context)
         return
 
-    cyclic_count = len(db.get_all_cyclic_tasks(chat_id))
     event_count = len(db.get_all_event_tasks(chat_id))
     todo_count = len(db.get_upcoming_todos(chat_id))
 
@@ -644,18 +638,16 @@ async def _taskmng_show_home(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = (
         "📋 <b>Менеджер заданий</b>\n\n"
         "Выберите раздел:\n\n"
-        f"🔄 Регулярные: <b>{cyclic_count}</b>\n"
-        f"🔥 Разовые события: <b>{event_count}</b>\n"
         f"🛡 ОЭ сегодня: <b>{oe_today_count}</b>\n"
         f"🛡 ОЭ всего (21 день): <b>{oe_all_count}</b>\n"
+        f"🔥 Разовые события: <b>{event_count}</b>\n"
         f"📅 Планы на день: <b>{todo_count}</b>\n"
     )
 
     kb = [
-        [InlineKeyboardButton("🔄 Регулярные", callback_data="taskmng|list|cyclic|0")],
-        [InlineKeyboardButton("🔥 Разовые события", callback_data="taskmng|list|event|0")],
         [InlineKeyboardButton("🛡 ОЭ сегодня", callback_data="taskmng|list|oe_today|0")],
         [InlineKeyboardButton("🛡 ОЭ — все 21 день", callback_data="taskmng|list|oe_all|0")],
+        [InlineKeyboardButton("🔥 Разовые события", callback_data="taskmng|list|event|0")],
         [InlineKeyboardButton("📅 Планы на день", callback_data="taskmng|list|todo|0")],
         [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")],
     ]
@@ -1027,7 +1019,6 @@ async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = datetime.now(tz)
     date_str = now.strftime("%d.%m.%Y")
 
-    cyclic = db.get_cyclic_tasks_for_day(chat_id, now.weekday())
     events = db.get_event_tasks_for_date(chat_id, date_str)
     oe = db.get_oe_tasks_for_date(chat_id, date_str)
     is_paused = db.is_oe_paused(chat_id)
@@ -1041,12 +1032,10 @@ async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for t in oe:
             text += f"🛡 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
         text += "\n"
-    for t in cyclic:
-        text += f"🔄 <code>{t['start_time']} - {t['end_time']}</code> ⚔️ {t['name']}\n"
     for t in events:
         text += f"🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
 
-    if not cyclic and not events and not oe: text += "😴 Заданий нет."
+    if not events and not oe: text += "😴 Заданий нет."
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1068,11 +1057,10 @@ async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
         weekday = day_dt.weekday()
         date_str = day_dt.strftime("%d.%m.%Y")
 
-        cyclic = db.get_cyclic_tasks_for_day(chat_id, weekday)
         events = db.get_event_tasks_for_date(chat_id, date_str)
         oe = db.get_oe_tasks_for_date(chat_id, date_str)
 
-        if not (cyclic or events or oe):
+        if not (events or oe):
             continue
         has_any = True
 
@@ -1080,8 +1068,6 @@ async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += header
         for t in oe:
             text += f" 🛡 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
-        for t in cyclic:
-            text += f" 🔄 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
         for t in events:
             text += f" 🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
 
@@ -1368,7 +1354,8 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 # ─── Настройка ОЭ (WIZARD) ────────────────────────────────────────────────────
-OE_START_DATE, OE_TZ, OE_TIME1, OE_SEQ1, OE_TIME2, OE_SEQ2 = range(1, 7)
+OE_START_DATE, OE_TZ, OE_TIME1, OE_SEQ1, OE_TIME2, OE_SEQ2, OE_ADMIN_NOTIFY, OE_ADMIN_NOTIFY_CUSTOM, OE_PLAYER_NOTIFY, OE_PLAYER_NOTIFY_CUSTOM = range(1, 11)
+TPLEDIT_TIME, TPLEDIT_SEQ = range(40, 42)
 
 # Кнопки для сборщика последовательности
 OE_TASK_TYPES = ['Башни', 'Стражи', 'Титаны', 'ПВП', 'Золото']
@@ -1483,32 +1470,153 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _wizard_exit(context)
             await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
             return ConversationHandler.END
-            
-        await q.edit_message_text("✅ Шаблон для остальных дней сохранен!\n⏳ Генерирую кампанию...")
-        
-        ud = context.user_data
-        from oe_templates import generate_oe_campaign
-        generate_oe_campaign(
-            ud['oe_chat_id'], ud['oe_start_date'], 
-            ud['oe_time1'], ud['oe_seq1'], 
-            ud['oe_time2'], ud['oe_seq2'], db
-        )
-        
-        _wizard_exit(context)
-        kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
-        await context.bot.send_message(
-            chat_id=q.message.chat_id,
-            text="✅ Расписание Огненной Экспедиции на 21 день успешно сгенерировано!\nТеперь вы можете управлять им в меню «⚙️ Управление ОЭ».",
-            reply_markup=InlineKeyboardMarkup(kb)
-        )
-        return ConversationHandler.END
+
+        # Шаблоны готовы — переходим к выбору уведомлений админам
+        return await _oe_ask_admin_notify(update, context)
     elif q.data == "seq_clear":
         context.user_data['oe_seq2'] = []
     else:
         context.user_data['oe_seq2'].append(q.data.split("|")[1])
-        
+
     await _send_seq_builder(update, context, "ОСТАЛЬНЫХ 15 ДНЕЙ", 'oe_seq2', is_edit=True)
     return OE_SEQ2
+
+
+# ─── Настройка ОЭ: уведомления админам и игрокам ─────────────────────────────
+async def _oe_ask_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    text = (
+        "🔔 <b>Уведомления администраторам</b>\n\n"
+        "За сколько минут до старта каждого задания присылать DM админам?\n"
+        "Эти же минуты используются для кнопок «Я принял / Я поставил»."
+    )
+    kb = [
+        [InlineKeyboardButton("30, 15, 5 мин (по умолчанию)", callback_data="30,15,5")],
+        [InlineKeyboardButton("15, 5 мин", callback_data="15,5")],
+        [InlineKeyboardButton("Только в момент старта", callback_data="0")],
+        [InlineKeyboardButton("Не уведомлять", callback_data="")],
+        [InlineKeyboardButton("✏️ Своё время", callback_data="custom")],
+    ]
+    if q:
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    return OE_ADMIN_NOTIFY
+
+
+async def oe_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    if q.data == "custom":
+        await q.edit_message_text(
+            "✏️ Введите <b>минуты через запятую</b> для уведомлений админам.\n\n"
+            "Примеры:\n"
+            "• <code>60,30,10</code>\n"
+            "• <code>45,15</code>\n"
+            "• <code>0</code> — только в момент старта",
+            parse_mode=ParseMode.HTML,
+        )
+        return OE_ADMIN_NOTIFY_CUSTOM
+    context.user_data['oe_admin_notify'] = q.data
+    return await _oe_ask_player_notify(update, context)
+
+
+async def oe_admin_notify_custom(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    parsed = _parse_minutes_csv(update.message.text or "")
+    if parsed is None:
+        await update.message.reply_text(
+            "❌ Неверный формат. Числа через запятую, 0–1440. Пример: <code>60,15,5</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return OE_ADMIN_NOTIFY_CUSTOM
+    context.user_data['oe_admin_notify'] = ",".join(str(m) for m in parsed)
+    return await _oe_ask_player_notify(update, context)
+
+
+async def _oe_ask_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    text = (
+        "📣 <b>Анонсы игрокам в группу</b>\n\n"
+        "За сколько минут до старта публиковать анонс задания в группу (или в топик ОЭ)?"
+    )
+    kb = [
+        [InlineKeyboardButton("15, 0 мин (по умолчанию)", callback_data="15,0")],
+        [InlineKeyboardButton("5 мин и в момент старта", callback_data="5,0")],
+        [InlineKeyboardButton("Только в момент старта", callback_data="0")],
+        [InlineKeyboardButton("Не публиковать", callback_data="")],
+        [InlineKeyboardButton("✏️ Своё время", callback_data="custom")],
+    ]
+    if q:
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+    return OE_PLAYER_NOTIFY
+
+
+async def oe_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
+    if q.data == "custom":
+        await q.edit_message_text(
+            "✏️ Введите <b>минуты через запятую</b> для анонсов игрокам.\n\n"
+            "Примеры:\n"
+            "• <code>30,10,0</code>\n"
+            "• <code>0</code> — только в момент старта",
+            parse_mode=ParseMode.HTML,
+        )
+        return OE_PLAYER_NOTIFY_CUSTOM
+    context.user_data['oe_player_notify'] = q.data
+    return await _oe_finalize_setup(update, context)
+
+
+async def oe_player_notify_custom(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    parsed = _parse_minutes_csv(update.message.text or "")
+    if parsed is None:
+        await update.message.reply_text(
+            "❌ Неверный формат. Числа через запятую, 0–1440. Пример: <code>15,0</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return OE_PLAYER_NOTIFY_CUSTOM
+    context.user_data['oe_player_notify'] = ",".join(str(m) for m in parsed)
+    return await _oe_finalize_setup(update, context)
+
+
+async def _oe_finalize_setup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ud = context.user_data
+    q = update.callback_query
+    # Запускаем генерацию
+    from oe_templates import generate_oe_campaign
+    generate_oe_campaign(
+        ud['oe_chat_id'], ud['oe_start_date'],
+        ud['oe_time1'], ud['oe_seq1'],
+        ud['oe_time2'], ud['oe_seq2'], db,
+        admin_notify=ud.get('oe_admin_notify', '30,15,5'),
+        player_notify=ud.get('oe_player_notify', '15,0'),
+    )
+    # Сохраняем дату старта на chats (для последующих правок шаблона)
+    try:
+        db.update_oe_start(ud['oe_chat_id'], ud['oe_start_date'])
+    except Exception:
+        pass
+
+    _wizard_exit(context)
+    kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
+    msg = (
+        "✅ Расписание Огненной Экспедиции на 21 день сгенерировано!\n\n"
+        f"🔔 Уведомления админам: <code>{ud.get('oe_admin_notify','')}</code> мин\n"
+        f"📣 Анонсы игрокам: <code>{ud.get('oe_player_notify','')}</code> мин\n\n"
+        "Редактор — в меню «⚙️ Управление ОЭ»."
+    )
+    target_chat_id = (q.message.chat_id if q else update.effective_chat.id)
+    await context.bot.send_message(
+        chat_id=target_chat_id,
+        text=msg,
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode=ParseMode.HTML,
+    )
+    return ConversationHandler.END
 
 async def _send_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, title: str, seq_key: str, is_edit: bool = False):
     seq = context.user_data.get(seq_key, [])
@@ -1592,7 +1700,10 @@ async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         kb.append([InlineKeyboardButton("⏸ Пауза расписания (Война)", callback_data="oemng|pause")])
 
-    kb.append([InlineKeyboardButton("📋 Список ОЭ (все 21 день)", callback_data="taskmng|list|oe_all|0")])
+    kb.append([InlineKeyboardButton("✏️ Шаблон первых 6 дней", callback_data="oemng|edit_tpl|1")])
+    kb.append([InlineKeyboardButton("✏️ Шаблон дней 7–21", callback_data="oemng|edit_tpl|2")])
+    kb.append([InlineKeyboardButton("📅 Выбрать день для правки", callback_data="oemng|pick_day")])
+    kb.append([InlineKeyboardButton("📋 Все задания (21 день)", callback_data="taskmng|list|oe_all|0")])
     kb.append([InlineKeyboardButton("🗑 Удалить задание на сегодня", callback_data="oemng|delete")])
     kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
     
@@ -1705,6 +1816,252 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         task_id = int(parts[2])
         db.delete_oe_task(task_id)
         await q.edit_message_text("✅ Задание удалено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Назад", callback_data="menu|oe_manage")]]))
+
+    elif action == "pick_day":
+        all_oe = db.get_all_oe_tasks(chat_id)
+        if not all_oe:
+            await q.edit_message_text(
+                "ℹ️ Кампания ОЭ ещё не настроена.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|oe_manage")]]),
+            )
+            return
+        by_day = {}
+        for t in all_oe:
+            by_day.setdefault(t['day_num'], t['task_date'])
+        kb = []
+        row = []
+        for n in range(1, 22):
+            date_hint = by_day.get(n, "")
+            label = f"Д{n}"
+            row.append(InlineKeyboardButton(label, callback_data=f"oemng|day|{n}"))
+            if len(row) == 7:
+                kb.append(row); row = []
+        if row: kb.append(row)
+        kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|oe_manage")])
+        await q.edit_message_text(
+            "📅 <b>Выберите день кампании</b> (Д1–Д21):\n"
+            "• Д1–Д6 — первая неделя\n"
+            "• Д7–Д21 — недели 2–3",
+            reply_markup=InlineKeyboardMarkup(kb),
+            parse_mode=ParseMode.HTML,
+        )
+
+    elif action == "day":
+        n = int(parts[2])
+        all_oe = db.get_all_oe_tasks(chat_id)
+        day_tasks = [t for t in all_oe if t['day_num'] == n]
+        if not day_tasks:
+            await q.edit_message_text(
+                f"День {n}: заданий нет.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")]]),
+            )
+            return
+        date_str = day_tasks[0]['task_date']
+        text = f"🛡 <b>День {n}</b> — {date_str}\n\n"
+        for t in day_tasks:
+            status_ico = "✅" if t['status'] == 'completed' else ("⏭" if t['status'] == 'skipped' else "▶️")
+            text += f"{status_ico} <code>[ID:{t['id']}]</code> <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {escape_html(t['name'])}\n"
+        kb = []
+        for t in day_tasks:
+            kb.append([
+                InlineKeyboardButton(f"✏️ {t['start_time']} {t['name']}", callback_data=f"taskmng|edit|oe_all|{t['id']}"),
+                InlineKeyboardButton("🗑", callback_data=f"taskmng|del|oe_all|{t['id']}"),
+            ])
+        kb.append([InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")])
+        kb.append([InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")])
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+
+# ─── Редактор шаблона ОЭ (первые 6 / 7–21) ────────────────────────────────────
+async def oe_tpledit_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    parts = q.data.split("|")
+    tpl_num = int(parts[2])
+    user_id = update.effective_user.id
+    chat_id = db.get_admin_active_chat(user_id)
+    if not chat_id:
+        await q.edit_message_text("⚠️ Сначала выберите группу.")
+        return ConversationHandler.END
+
+    all_oe = db.get_all_oe_tasks(chat_id)
+    if not all_oe:
+        await q.edit_message_text(
+            "ℹ️ Кампания ОЭ ещё не настроена. Откройте «🛡 Настроить ОЭ».",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|oe_manage")]]),
+        )
+        return ConversationHandler.END
+
+    context.user_data['tpledit_chat_id'] = chat_id
+    context.user_data['tpledit_num'] = tpl_num
+    context.user_data['tpledit_seq'] = []
+    _wizard_enter(context, 'tpledit')
+
+    day_from, day_to = (1, 6) if tpl_num == 1 else (7, 21)
+    samples = [t for t in all_oe if day_from <= t['day_num'] <= day_to]
+    current_time = samples[0]['start_time'] if samples else '—'
+    label = "первых 6 дней (Д1–Д6)" if tpl_num == 1 else "дней 7–21 (Д7–Д21)"
+
+    await q.edit_message_text(
+        f"✏️ <b>Редактирование шаблона {label}</b>\n\n"
+        f"Текущее время старта первого задания дня: <b>{current_time}</b>\n\n"
+        f"<b>Шаг 1.</b> Введите новое <b>время начала</b> в формате <code>ЧЧ:ММ</code> "
+        f"(например <code>08:00</code>). Напишите <code>ок</code> — оставить текущее.",
+        parse_mode=ParseMode.HTML,
+    )
+    return TPLEDIT_TIME
+
+
+async def oe_tpledit_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (update.message.text or "").strip()
+    chat_id = context.user_data['tpledit_chat_id']
+    tpl_num = context.user_data['tpledit_num']
+    if text.lower() == "ок":
+        day_from, day_to = (1, 6) if tpl_num == 1 else (7, 21)
+        all_oe = db.get_all_oe_tasks(chat_id)
+        samples = [t for t in all_oe if day_from <= t['day_num'] <= day_to]
+        if not samples:
+            await update.message.reply_text("❌ Нечего оставить — диапазон пуст. Введите время ЧЧ:ММ:")
+            return TPLEDIT_TIME
+        context.user_data['tpledit_time'] = samples[0]['start_time']
+    else:
+        try:
+            datetime.strptime(text, "%H:%M")
+        except ValueError:
+            await update.message.reply_text("❌ Формат ЧЧ:ММ. Попробуйте ещё раз:")
+            return TPLEDIT_TIME
+        context.user_data['tpledit_time'] = text
+    await _send_tpledit_seq_builder(update, context)
+    return TPLEDIT_SEQ
+
+
+async def _send_tpledit_seq_builder(update: Update, context: ContextTypes.DEFAULT_TYPE, is_edit: bool = False):
+    seq = context.user_data.get('tpledit_seq', [])
+    tpl_num = context.user_data.get('tpledit_num')
+    label = "первых 6 дней" if tpl_num == 1 else "дней 7–21"
+    text = (
+        f"✏️ <b>Шаблон {label}</b>\n"
+        f"Время старта: <b>{context.user_data.get('tpledit_time')}</b>\n\n"
+        f"<b>Шаг 2.</b> Соберите последовательность заданий (кликайте по кнопкам).\n\n"
+        f"Собрано: "
+    )
+    text += (" → ".join(seq) if seq else "<i>пусто</i>") + "\n\n"
+    text += "Когда готово — «✅ Готово (сохранить)»."
+
+    kb = []
+    row = []
+    for tt in OE_TASK_TYPES:
+        row.append(InlineKeyboardButton(tt, callback_data=f"tpledit|add|{tt}"))
+        if len(row) == 2:
+            kb.append(row); row = []
+    if row: kb.append(row)
+    kb.append([InlineKeyboardButton("↩️ Убрать последнее", callback_data="tpledit|pop"),
+               InlineKeyboardButton("🗑 Очистить", callback_data="tpledit|clear")])
+    kb.append([InlineKeyboardButton("✅ Готово (сохранить)", callback_data="tpledit|done")])
+    kb.append([InlineKeyboardButton("❌ Отмена", callback_data="tpledit|cancel")])
+    markup = InlineKeyboardMarkup(kb)
+    if is_edit and update.callback_query:
+        try:
+            await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+    else:
+        await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+async def oe_tpledit_seq(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    parts = q.data.split("|")
+    action = parts[1] if len(parts) > 1 else ""
+
+    if action == "add" and len(parts) >= 3:
+        context.user_data.setdefault('tpledit_seq', []).append(parts[2])
+    elif action == "pop":
+        seq = context.user_data.get('tpledit_seq', [])
+        if seq: seq.pop()
+    elif action == "clear":
+        context.user_data['tpledit_seq'] = []
+    elif action == "cancel":
+        _wizard_exit(context)
+        await q.edit_message_text(
+            "Отменено.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")]]),
+        )
+        return ConversationHandler.END
+    elif action == "done":
+        seq = context.user_data.get('tpledit_seq', [])
+        if not seq:
+            await q.answer("Добавьте хотя бы одно задание", show_alert=True)
+            return TPLEDIT_SEQ
+        await _oe_apply_tpledit(update, context)
+        _wizard_exit(context)
+        return ConversationHandler.END
+
+    await _send_tpledit_seq_builder(update, context, is_edit=True)
+    return TPLEDIT_SEQ
+
+
+async def _oe_apply_tpledit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from oe_templates import calc_schedule
+    q = update.callback_query
+    chat_id = context.user_data['tpledit_chat_id']
+    tpl_num = context.user_data['tpledit_num']
+    start_time = context.user_data['tpledit_time']
+    seq = context.user_data['tpledit_seq']
+
+    day_from, day_to = (1, 6) if tpl_num == 1 else (7, 21)
+
+    # Определяем дату старта кампании
+    chat = db.get_chat(chat_id) or {}
+    start_date_str = chat.get('oe_start_date')
+    all_oe = db.get_all_oe_tasks(chat_id)
+    if not start_date_str:
+        day1 = [t for t in all_oe if t['day_num'] == 1]
+        if day1:
+            start_date_str = day1[0]['task_date']
+    if not start_date_str:
+        await q.edit_message_text(
+            "❌ Не удалось определить дату старта кампании. Перезапустите «🛡 Настроить ОЭ».",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Назад", callback_data="menu|oe_manage")]]),
+        )
+        return
+
+    # Сохраняем настройки уведомлений из уже существующих задач (не меняем)
+    samples = [t for t in all_oe if day_from <= t['day_num'] <= day_to]
+    admin_notify = (samples[0].get('admin_notify_minutes') if samples else None) or '30,15,5'
+    player_notify = (samples[0].get('player_notify_minutes') if samples else None) or '15,0'
+
+    start_dt = datetime.strptime(start_date_str, "%d.%m.%Y")
+    db.delete_oe_tasks_by_day_range(chat_id, day_from, day_to)
+
+    tasks_tmpl = calc_schedule(start_time, seq)
+    for day_num in range(day_from, day_to + 1):
+        date_of_day = (start_dt + timedelta(days=day_num - 1)).strftime("%d.%m.%Y")
+        week_num = ((day_num - 1) // 7) + 1
+        for t in tasks_tmpl:
+            db.add_oe_task(
+                chat_id=chat_id,
+                name=t['name'],
+                task_date=date_of_day,
+                start_time=t['start_time'],
+                end_time=t['end_time'],
+                week_num=week_num,
+                day_num=day_num,
+                admin_notify=admin_notify,
+                player_notify=player_notify,
+            )
+
+    label = "первых 6 дней" if tpl_num == 1 else "дней 7–21"
+    total_days = day_to - day_from + 1
+    await q.edit_message_text(
+        f"✅ Шаблон {label} обновлён.\nСоздано {total_days * len(seq)} заданий "
+        f"({total_days} дн × {len(seq)} задач).",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 Все задания (21 день)", callback_data="taskmng|list|oe_all|0")],
+            [InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")],
+        ]),
+    )
 
 # ─── Меню «План на день» ────────────────────────────────────────────────────
 
@@ -2679,7 +3036,7 @@ def main():
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu\|"))
     app.add_handler(CallbackQueryHandler(setgroup_callback, pattern=r"^setgroup\|"))
     app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
-    app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|"))
+    app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|(?!edit_tpl\|)"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
     app.add_handler(CallbackQueryHandler(ai_wizard_callback, pattern=r"^ai_wiz\|"))
     app.add_handler(CallbackQueryHandler(task_manager_callback, pattern=r"^taskmng\|"))
@@ -2707,10 +3064,24 @@ def main():
             OE_SEQ1: [CallbackQueryHandler(oe_setup_seq1)],
             OE_TIME2: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_setup_time2)],
             OE_SEQ2: [CallbackQueryHandler(oe_setup_seq2)],
+            OE_ADMIN_NOTIFY: [CallbackQueryHandler(oe_admin_notify)],
+            OE_ADMIN_NOTIFY_CUSTOM: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_admin_notify_custom)],
+            OE_PLAYER_NOTIFY: [CallbackQueryHandler(oe_player_notify)],
+            OE_PLAYER_NOTIFY_CUSTOM: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_player_notify_custom)],
         },
         fallbacks=[CommandHandler("cancel", cancel), CommandHandler("start", cancel)]
     )
     app.add_handler(oe_conv)
+
+    tpledit_conv = ConversationHandler(
+        entry_points=[CallbackQueryHandler(oe_tpledit_start, pattern=r"^oemng\|edit_tpl\|[12]$")],
+        states={
+            TPLEDIT_TIME: [MessageHandler(filters.TEXT & ~filters.COMMAND, oe_tpledit_time)],
+            TPLEDIT_SEQ: [CallbackQueryHandler(oe_tpledit_seq, pattern=r"^tpledit\|")],
+        },
+        fallbacks=[CommandHandler("cancel", cancel), CommandHandler("start", cancel)],
+    )
+    app.add_handler(tpledit_conv)
     
     ev_conv = ConversationHandler(
         entry_points=[
