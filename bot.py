@@ -639,20 +639,23 @@ async def _taskmng_show_home(update: Update, context: ContextTypes.DEFAULT_TYPE)
     tz = get_chat_tz(chat_id)
     today_str = datetime.now(tz).strftime("%d.%m.%Y")
     oe_today_count = len(db.get_oe_tasks_for_date(chat_id, today_str))
+    oe_all_count = len(db.get_all_oe_tasks(chat_id))
 
     text = (
         "📋 <b>Менеджер заданий</b>\n\n"
         "Выберите раздел:\n\n"
         f"🔄 Регулярные: <b>{cyclic_count}</b>\n"
         f"🔥 Разовые события: <b>{event_count}</b>\n"
-        f"🛡 ОЭ (сегодня): <b>{oe_today_count}</b>\n"
+        f"🛡 ОЭ сегодня: <b>{oe_today_count}</b>\n"
+        f"🛡 ОЭ всего (21 день): <b>{oe_all_count}</b>\n"
         f"📅 Планы на день: <b>{todo_count}</b>\n"
     )
 
     kb = [
         [InlineKeyboardButton("🔄 Регулярные", callback_data="taskmng|list|cyclic|0")],
         [InlineKeyboardButton("🔥 Разовые события", callback_data="taskmng|list|event|0")],
-        [InlineKeyboardButton("🛡 ОЭ (сегодня)", callback_data="taskmng|list|oe_today|0")],
+        [InlineKeyboardButton("🛡 ОЭ сегодня", callback_data="taskmng|list|oe_today|0")],
+        [InlineKeyboardButton("🛡 ОЭ — все 21 день", callback_data="taskmng|list|oe_all|0")],
         [InlineKeyboardButton("📅 Планы на день", callback_data="taskmng|list|todo|0")],
         [InlineKeyboardButton("🔙 Назад", callback_data="menu|back")],
     ]
@@ -675,6 +678,10 @@ def _taskmng_format_item(task_type: str, item: dict) -> str:
     if task_type == "oe_today":
         status_ico = "✅" if item.get("status") == "completed" else "▶️"
         return f"{status_ico} <code>{escape_html(item['start_time'])}</code> — {escape_html(item['name'])}"
+    if task_type == "oe_all":
+        status_ico = "✅" if item.get("status") == "completed" else ("⏭" if item.get("status") == "skipped" else "▶️")
+        day_num = item.get("day_num", "")
+        return f"{status_ico} День {day_num} • <b>{escape_html(item.get('task_date',''))}</b> <code>{escape_html(item['start_time'])}-{escape_html(item.get('end_time',''))}</code> — {escape_html(item['name'])}"
     return escape_html(str(item))
 
 
@@ -765,6 +772,9 @@ async def _taskmng_show_list(update: Update, context: ContextTypes.DEFAULT_TYPE,
     elif task_type == "oe_today":
         items = db.get_oe_tasks_for_date(chat_id, today_str)
         title = f"🛡 <b>ОЭ на сегодня</b> ({today_str})"
+    elif task_type == "oe_all":
+        items = db.get_all_oe_tasks(chat_id)
+        title = f"🛡 <b>ОЭ — все задания кампании</b> ({len(items)} шт.)"
     else:
         items = []
         title = "📋 <b>Задания</b>"
@@ -829,7 +839,7 @@ def _taskmng_get_entity(task_type: str, entity_id: int) -> Optional[dict]:
         return db.get_event_task_by_id(entity_id)
     if task_type == "todo":
         return db.get_todo_by_id(entity_id)
-    if task_type == "oe_today":
+    if task_type in ("oe_today", "oe_all"):
         return db.get_oe_task_by_id(entity_id)
     return None
 
@@ -850,7 +860,7 @@ async def _taskmng_delete_entity(update: Update, context: ContextTypes.DEFAULT_T
         db.delete_event_task(entity_id, actor_user_id=actor_id, actor_name=actor_name)
     elif task_type == "todo":
         db.delete_todo(entity_id, actor_user_id=actor_id, actor_name=actor_name)
-    elif task_type == "oe_today":
+    elif task_type in ("oe_today", "oe_all"):
         db.delete_oe_task(entity_id, actor_user_id=actor_id, actor_name=actor_name)
     else:
         await _taskmng_show_home(update, context)
@@ -893,12 +903,14 @@ async def _taskmng_show_edit_menu(update: Update, context: ContextTypes.DEFAULT_
             [InlineKeyboardButton("Время публикации", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|publish_time")],
             [InlineKeyboardButton("Текст", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|content")],
         ]
-    elif task_type == "oe_today":
+    elif task_type in ("oe_today", "oe_all"):
         kb += [
             [InlineKeyboardButton("Тип/название", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|name")],
             [InlineKeyboardButton("Время начала", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|start_time")],
             [InlineKeyboardButton("Время конца", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|end_time")],
             [InlineKeyboardButton("Дата", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|task_date")],
+            [InlineKeyboardButton("Уведомления админам", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|admin_notify_minutes")],
+            [InlineKeyboardButton("Уведомления игрокам", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|player_notify_minutes")],
             [InlineKeyboardButton("Статус (pending/completed/skipped)", callback_data=f"taskmng|edit_field|{task_type}|{entity_id}|status")],
         ]
 
@@ -968,7 +980,7 @@ async def _taskmng_begin_edit_inline(update: Update, context: ContextTypes.DEFAU
         template = f"event|{item['id']}|{item['event_date']}|{item['event_time']}|{item.get('admin_notify_minutes','30,15,5')}|{item.get('player_notify_minutes','0')}|{item['name']}"
     elif task_type == "todo":
         template = f"todo|{item['id']}|{item['date']}|{item['publish_time']}|{item['content']}"
-    elif task_type == "oe_today":
+    elif task_type in ("oe_today", "oe_all"):
         template = f"oe|{item['id']}|{item['task_date']}|{item['start_time']}|{item['end_time']}|{item.get('status','pending')}|{item['name']}"
 
     text = (
@@ -1010,35 +1022,72 @@ async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     chat_id = chat.id if chat.type in (Chat.GROUP, Chat.SUPERGROUP) else db.get_admin_active_chat(update.effective_user.id)
     if not chat_id: return
-    
+
     tz = get_chat_tz(chat_id)
     now = datetime.now(tz)
     date_str = now.strftime("%d.%m.%Y")
-    
+
     cyclic = db.get_cyclic_tasks_for_day(chat_id, now.weekday())
     events = db.get_event_tasks_for_date(chat_id, date_str)
-    
+    oe = db.get_oe_tasks_for_date(chat_id, date_str)
+    is_paused = db.is_oe_paused(chat_id)
+
     text = f"📅 <b>Расписание на сегодня</b> ({date_str})\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    if oe:
+        text += "<b>🛡 Огненная Экспедиция:</b>"
+        if is_paused:
+            text += " <i>(на паузе)</i>"
+        text += "\n"
+        for t in oe:
+            text += f"🛡 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
+        text += "\n"
     for t in cyclic:
         text += f"🔄 <code>{t['start_time']} - {t['end_time']}</code> ⚔️ {t['name']}\n"
     for t in events:
         text += f"🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
-        
-    if not cyclic and not events: text += "😴 Заданий нет."
+
+    if not cyclic and not events and not oe: text += "😴 Заданий нет."
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 async def cmd_week(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     chat_id = chat.id if chat.type in (Chat.GROUP, Chat.SUPERGROUP) else db.get_admin_active_chat(update.effective_user.id)
     if not chat_id: return
-    
+
+    tz = get_chat_tz(chat_id)
+    now = datetime.now(tz)
+    is_paused = db.is_oe_paused(chat_id)
+
     text = "📆 <b>Расписание на неделю</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    for day in range(7):
-        tasks = db.get_cyclic_tasks_for_day(chat_id, day)
-        if tasks:
-            text += f"\n📌 <b>{DAY_NAMES_FULL[day]}</b>\n"
-            for t in tasks: text += f" <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
-            
+    if is_paused:
+        text += "\n⚠️ <i>ОЭ на паузе (Военное положение)</i>\n"
+
+    has_any = False
+    for offset in range(7):
+        day_dt = now + timedelta(days=offset)
+        weekday = day_dt.weekday()
+        date_str = day_dt.strftime("%d.%m.%Y")
+
+        cyclic = db.get_cyclic_tasks_for_day(chat_id, weekday)
+        events = db.get_event_tasks_for_date(chat_id, date_str)
+        oe = db.get_oe_tasks_for_date(chat_id, date_str)
+
+        if not (cyclic or events or oe):
+            continue
+        has_any = True
+
+        header = f"\n📌 <b>{DAY_NAMES_FULL[weekday]} ({date_str})</b>\n"
+        text += header
+        for t in oe:
+            text += f" 🛡 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
+        for t in cyclic:
+            text += f" 🔄 <code>{t['start_time']}-{t['end_time']}</code> ⚔️ {t['name']}\n"
+        for t in events:
+            text += f" 🔥 <code>{t['event_time']}</code> ⚔️ {t['name']}\n"
+
+    if not has_any:
+        text += "\n😴 На ближайшую неделю заданий нет."
+
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 # ─── Добавление Разового События (WIZARD) ───────────────────────────────────
@@ -1517,23 +1566,34 @@ async def _show_oe_manage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = f"⚙️ <b>Управление ОЭ</b>\n\n📅 <b>Сегодня ({today_str}):</b>\n"
     if is_paused:
         text += "⚠️ <b>РАСПИСАНИЕ НА ПАУЗЕ (Военное положение)</b>\nУведомления приходить не будут.\n\n"
-    
+
     if not tasks:
-        text += "Нет активных заданий ОЭ.\n"
+        text += "Нет активных заданий ОЭ на сегодня.\n"
+        # Показать ближайший день с заданиями ОЭ (если кампания уже настроена)
+        all_oe = db.get_all_oe_tasks(chat_id)
+        future = [t for t in all_oe if datetime.strptime(t['task_date'], "%d.%m.%Y").date() >= now.date()]
+        if future:
+            next_date = future[0]['task_date']
+            cnt_next = sum(1 for t in future if t['task_date'] == next_date)
+            text += f"\n📆 Ближайший день с ОЭ: <b>{next_date}</b> ({cnt_next} заданий).\n"
+            text += f"Всего в кампании: <b>{len(all_oe)}</b>. Посмотреть/редактировать все — «📋 Список» → «🛡 ОЭ — все 21 день»."
+        else:
+            text += "\nℹ️ Кампания ещё не настроена. Откройте «🛡 Настроить ОЭ» из главного меню."
     else:
         for t in tasks:
             status_ico = "✅" if t['status'] == 'completed' else "▶️"
             text += f"{status_ico} <code>{t['start_time']}</code> {t['name']} (ID:{t['id']})\n"
-            
+
     text += "\nВыберите действие:"
-    
+
     kb = []
     if is_paused:
         kb.append([InlineKeyboardButton("▶️ Возобновить расписание", callback_data="oemng|resume")])
     else:
         kb.append([InlineKeyboardButton("⏸ Пауза расписания (Война)", callback_data="oemng|pause")])
-        
-    kb.append([InlineKeyboardButton("🗑 Удалить задание", callback_data="oemng|delete")])
+
+    kb.append([InlineKeyboardButton("📋 Список ОЭ (все 21 день)", callback_data="taskmng|list|oe_all|0")])
+    kb.append([InlineKeyboardButton("🗑 Удалить задание на сегодня", callback_data="oemng|delete")])
     kb.append([InlineKeyboardButton("🔙 Назад", callback_data="menu|back")])
     
     if update.callback_query:
@@ -1965,7 +2025,7 @@ async def _taskmng_handle_text_edit(update: Update, context: ContextTypes.DEFAUL
                 raise ValueError("неподдерживаемое поле")
             db.update_todo(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
 
-        elif task_type == "oe_today":
+        elif task_type in ("oe_today", "oe_all"):
             if field == "task_date":
                 updates[field] = _parse_date(text)
             elif field in ("start_time", "end_time"):
@@ -1977,6 +2037,11 @@ async def _taskmng_handle_text_edit(update: Update, context: ContextTypes.DEFAUL
                 if val not in ("pending", "completed", "skipped"):
                     raise ValueError("статус: pending/completed/skipped")
                 updates[field] = val
+            elif field in ("admin_notify_minutes", "player_notify_minutes"):
+                parsed = _parse_minutes_csv(text)
+                if parsed is None:
+                    raise ValueError("минуты через запятую, 0–1440")
+                updates[field] = ",".join(str(m) for m in parsed)
             else:
                 raise ValueError("неподдерживаемое поле")
             db.update_oe_task(entity_id, actor_user_id=actor_id, actor_name=actor_name, **updates)
@@ -2046,7 +2111,7 @@ async def _taskmng_handle_text_edit(update: Update, context: ContextTypes.DEFAUL
                 publish_time=_parse_time(parts[3]),
                 content="|".join(parts[4:]),
             )
-        elif task_type == "oe_today" and kind in ("oe", "oe_today"):
+        elif task_type in ("oe_today", "oe_all") and kind in ("oe", "oe_today", "oe_all"):
             if len(parts) < 7:
                 raise ValueError("ожидаю: oe|id|date|start|end|status|name")
             status = parts[5].strip().lower()
