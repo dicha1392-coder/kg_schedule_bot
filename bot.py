@@ -55,6 +55,22 @@ REPLY_KB_TEXT_SET = {
 (CYC_GROUP, CYC_DAY, CYC_NAME, CYC_START, CYC_END, CYC_ADMIN_NOTIFY, CYC_PLAYER_NOTIFY, CYC_PLAYER_NOTIFY_CUSTOM, CYC_CONFIRM) = range(20, 29)
 
 
+def _reset_ai_state(context):
+    """Сбрасывает AI-режим (вне быстрой задачи не должно триггерить AI)."""
+    context.user_data['ai_quick_mode'] = False
+    context.user_data.pop('ai_wizard', None)
+
+
+def _wizard_enter(context, name: str):
+    """Отмечает активный wizard, блокирует AI-обработку параллельно."""
+    context.user_data['active_wizard'] = name
+    _reset_ai_state(context)
+
+
+def _wizard_exit(context):
+    context.user_data.pop('active_wizard', None)
+
+
 def _parse_minutes_csv(raw: str):
     """
     Разбирает строку вида 'N,M,K' в список неотрицательных int (минуты).
@@ -176,6 +192,10 @@ async def handle_reply_kb_buttons(update: Update, context: ContextTypes.DEFAULT_
     if not await is_admin(update, context):
         return
     text = update.message.text
+
+    # Любая кнопка кроме «⚡ Быстрая задача» снимает AI-режим.
+    if text != BTN_QUICK:
+        _reset_ai_state(context)
 
     if text == BTN_MENU:
         await send_admin_menu(update, context)
@@ -991,6 +1011,7 @@ async def ev_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(text)
         return ConversationHandler.END
     context.user_data['ev_chat_id'] = chat_id
+    _wizard_enter(context, 'ev')
 
     text = (
         "🔥 <b>Создание разового события</b>\n\n"
@@ -1061,6 +1082,7 @@ async def _ev_finalize(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ud['ev_admin_notif'], ud['ev_player_notif'],
         actor_user_id=actor_id, actor_name=actor_name
     )
+    _wizard_exit(context)
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
     msg = "✅ Разовое событие успешно добавлено!"
     q = update.callback_query
@@ -1117,7 +1139,8 @@ async def cyc_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(text)
         return ConversationHandler.END
     context.user_data['cyc_chat_id'] = chat_id
-    
+    _wizard_enter(context, 'cyc')
+
     kb = []
     row = []
     for i, d in enumerate(DAY_NAMES_SHORT):
@@ -1188,6 +1211,7 @@ async def cyc_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return CYC_PLAYER_NOTIFY
 
 async def _cyc_finalize(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    _wizard_exit(context)
     ud = context.user_data
     actor = update.effective_user
     actor_id = actor.id
@@ -1244,6 +1268,7 @@ async def cyc_player_notify_custom(update: Update, context: ContextTypes.DEFAULT
     return await _cyc_finalize(update, context)
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    _wizard_exit(context)
     if update.message: await update.message.reply_text("Отменено.")
     return ConversationHandler.END
 
@@ -1267,6 +1292,7 @@ async def oe_setup_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(text)
         return ConversationHandler.END
     context.user_data['oe_chat_id'] = chat_id
+    _wizard_enter(context, 'oe')
 
     text = (
         "🛡 <b>Настройка Огненной Экспедиции (21 день)</b>\n\n"
@@ -1327,6 +1353,7 @@ async def oe_setup_seq1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     if q.data == "seq_done":
         if not context.user_data['oe_seq1']:
+            _wizard_exit(context)
             await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
             return ConversationHandler.END
             
@@ -1358,6 +1385,7 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     if q.data == "seq_done":
         if not context.user_data['oe_seq2']:
+            _wizard_exit(context)
             await q.edit_message_text("❌ Вы не выбрали ни одного задания. Попробуйте заново через меню.")
             return ConversationHandler.END
             
@@ -1371,6 +1399,7 @@ async def oe_setup_seq2(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ud['oe_time2'], ud['oe_seq2'], db
         )
         
+        _wizard_exit(context)
         kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
         await context.bot.send_message(
             chat_id=q.message.chat_id,
@@ -1749,6 +1778,10 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != Chat.PRIVATE:
         return
     if not await is_admin(update, context):
+        return
+
+    # Не триггерить AI/план, пока активен мастер (ev/cyc/oe) — их шаги обрабатывает ConversationHandler.
+    if context.user_data.get('active_wizard'):
         return
 
     text = (update.message.text or "").strip()
