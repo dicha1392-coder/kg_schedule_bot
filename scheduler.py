@@ -213,7 +213,7 @@ class TaskScheduler:
                     chat_id, task, minutes_to_start, now, chat_row,
                     task_type='oe',
                     start_time_str=task.get('start_time', ''),
-                    thread_key=None,  # OE использует дефолтный чат (или cyclic_thread_id)
+                    thread_key='cyclic_thread_id',  # топик, заданный /set_oe_topic
                 )
             except Exception as e:
                 logger.error(f"[OE] Ошибка задания OE {task.get('id')}: {e}")
