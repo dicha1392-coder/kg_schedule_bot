@@ -1278,7 +1278,7 @@ async def cyc_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data.startswith(("menu|", "start_")): return ConversationHandler.END
     context.user_data['cyc_admin_notif'] = q.data
     kb = [
-        [InlineKeyboardButton("Без уведомлений игрокам", callback_data="")],
+        [InlineKeyboardButton("Без уведомлений игрокам", callback_data="notify_none")],
         [InlineKeyboardButton("За 15 мин до старта", callback_data="15")],
         [InlineKeyboardButton("За 15 мин и в момент старта", callback_data="15,0")],
         [InlineKeyboardButton("Только в момент старта", callback_data="0")],
@@ -1332,7 +1332,7 @@ async def cyc_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
         )
         return CYC_PLAYER_NOTIFY_CUSTOM
-    context.user_data['cyc_player_notif'] = q.data  # пустая строка = без уведомлений
+    context.user_data['cyc_player_notif'] = "" if q.data == "notify_none" else q.data
     return await _cyc_finalize(update, context)
 
 
@@ -1494,7 +1494,7 @@ async def _oe_ask_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("30, 15, 5 мин (по умолчанию)", callback_data="30,15,5")],
         [InlineKeyboardButton("15, 5 мин", callback_data="15,5")],
         [InlineKeyboardButton("Только в момент старта", callback_data="0")],
-        [InlineKeyboardButton("Не уведомлять", callback_data="")],
+        [InlineKeyboardButton("Не уведомлять", callback_data="notify_none")],
         [InlineKeyboardButton("✏️ Своё время", callback_data="custom")],
     ]
     if q:
@@ -1518,7 +1518,7 @@ async def oe_admin_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
         )
         return OE_ADMIN_NOTIFY_CUSTOM
-    context.user_data['oe_admin_notify'] = q.data
+    context.user_data['oe_admin_notify'] = "" if q.data == "notify_none" else q.data
     return await _oe_ask_player_notify(update, context)
 
 
@@ -1544,7 +1544,7 @@ async def _oe_ask_player_notify(update: Update, context: ContextTypes.DEFAULT_TY
         [InlineKeyboardButton("15, 0 мин (по умолчанию)", callback_data="15,0")],
         [InlineKeyboardButton("5 мин и в момент старта", callback_data="5,0")],
         [InlineKeyboardButton("Только в момент старта", callback_data="0")],
-        [InlineKeyboardButton("Не публиковать", callback_data="")],
+        [InlineKeyboardButton("Не публиковать", callback_data="notify_none")],
         [InlineKeyboardButton("✏️ Своё время", callback_data="custom")],
     ]
     if q:
@@ -1567,7 +1567,7 @@ async def oe_player_notify(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.HTML,
         )
         return OE_PLAYER_NOTIFY_CUSTOM
-    context.user_data['oe_player_notify'] = q.data
+    context.user_data['oe_player_notify'] = "" if q.data == "notify_none" else q.data
     return await _oe_finalize_setup(update, context)
 
 
