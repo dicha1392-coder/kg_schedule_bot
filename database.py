@@ -164,6 +164,22 @@ class SqliteDatabase:
             self.conn.execute("ALTER TABLE oe_tasks ADD COLUMN player_notify_minutes TEXT DEFAULT '0'")
         except sqlite3.OperationalError:
             pass
+        # Шаблон ОЭ — сохраняем параметры чтобы сбрасывать день к оригиналу
+        for col, ddl in [
+            ("oe_week1_start", "ALTER TABLE chats ADD COLUMN oe_week1_start TEXT"),
+            ("oe_week1_seq",   "ALTER TABLE chats ADD COLUMN oe_week1_seq TEXT"),
+            ("oe_week2_start", "ALTER TABLE chats ADD COLUMN oe_week2_start TEXT"),
+            ("oe_week2_seq",   "ALTER TABLE chats ADD COLUMN oe_week2_seq TEXT"),
+        ]:
+            try:
+                self.conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass
+        # Для отката «Я поставил» — храним id публичного сообщения в группе
+        try:
+            self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN group_msg_id INTEGER")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     # в”Ђв”Ђ Audit log в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -458,6 +474,43 @@ class SqliteDatabase:
     def update_oe_start(self, chat_id: int, date_str: str):
         self.conn.execute(
             "UPDATE chats SET oe_start_date=? WHERE chat_id=?", (date_str, chat_id)
+        )
+        self.conn.commit()
+
+    def save_oe_template(self, chat_id: int, week1_start: str, week1_seq: list,
+                         week2_start: str, week2_seq: list):
+        """Сохраняет шаблон ОЭ (время старта + последовательность) на чат."""
+        import json as _json
+        self.conn.execute(
+            "UPDATE chats SET oe_week1_start=?, oe_week1_seq=?, oe_week2_start=?, oe_week2_seq=? WHERE chat_id=?",
+            (week1_start, _json.dumps(week1_seq, ensure_ascii=False),
+             week2_start, _json.dumps(week2_seq, ensure_ascii=False), chat_id)
+        )
+        self.conn.commit()
+
+    def get_oe_template(self, chat_id: int):
+        """Возвращает dict с week1_start/seq и week2_start/seq или None если не сохранён."""
+        import json as _json
+        row = self.conn.execute(
+            "SELECT oe_week1_start, oe_week1_seq, oe_week2_start, oe_week2_seq FROM chats WHERE chat_id=?",
+            (chat_id,)
+        ).fetchone()
+        if not row or not row['oe_week1_start']:
+            return None
+        try:
+            return {
+                'week1_start': row['oe_week1_start'],
+                'week1_seq': _json.loads(row['oe_week1_seq'] or '[]'),
+                'week2_start': row['oe_week2_start'],
+                'week2_seq': _json.loads(row['oe_week2_seq'] or '[]'),
+            }
+        except Exception:
+            return None
+
+    def update_confirmation_group_msg(self, conf_id: int, group_msg_id: int):
+        self.conn.execute(
+            "UPDATE pending_confirmations SET group_msg_id=? WHERE id=?",
+            (group_msg_id, conf_id)
         )
         self.conn.commit()
 
@@ -827,6 +880,11 @@ class PostgresDatabase:
             "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS player_notify_minutes TEXT DEFAULT '0'",
             "ALTER TABLE oe_tasks ADD COLUMN IF NOT EXISTS admin_notify_minutes TEXT DEFAULT '30,15,5'",
             "ALTER TABLE oe_tasks ADD COLUMN IF NOT EXISTS player_notify_minutes TEXT DEFAULT '0'",
+            "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week1_start TEXT",
+            "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week1_seq TEXT",
+            "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week2_start TEXT",
+            "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week2_seq TEXT",
+            "ALTER TABLE pending_confirmations ADD COLUMN IF NOT EXISTS group_msg_id BIGINT",
         ]
         for m in safe_migrations:
             try:
@@ -1045,6 +1103,39 @@ class PostgresDatabase:
 
     def update_oe_start(self, chat_id: int, date_str: str):
         self._execute("UPDATE chats SET oe_start_date=%s WHERE chat_id=%s", (date_str, chat_id))
+
+    def save_oe_template(self, chat_id: int, week1_start: str, week1_seq: list,
+                         week2_start: str, week2_seq: list):
+        import json as _json
+        self._execute(
+            "UPDATE chats SET oe_week1_start=%s, oe_week1_seq=%s, oe_week2_start=%s, oe_week2_seq=%s WHERE chat_id=%s",
+            (week1_start, _json.dumps(week1_seq, ensure_ascii=False),
+             week2_start, _json.dumps(week2_seq, ensure_ascii=False), chat_id),
+        )
+
+    def get_oe_template(self, chat_id: int):
+        import json as _json
+        row = self._fetchone(
+            "SELECT oe_week1_start, oe_week1_seq, oe_week2_start, oe_week2_seq FROM chats WHERE chat_id=%s",
+            (chat_id,),
+        )
+        if not row or not row.get('oe_week1_start'):
+            return None
+        try:
+            return {
+                'week1_start': row['oe_week1_start'],
+                'week1_seq': _json.loads(row.get('oe_week1_seq') or '[]'),
+                'week2_start': row['oe_week2_start'],
+                'week2_seq': _json.loads(row.get('oe_week2_seq') or '[]'),
+            }
+        except Exception:
+            return None
+
+    def update_confirmation_group_msg(self, conf_id: int, group_msg_id: int):
+        self._execute(
+            "UPDATE pending_confirmations SET group_msg_id=%s WHERE id=%s",
+            (group_msg_id, conf_id),
+        )
 
     def get_chat(self, chat_id: int):
         return self._fetchone("SELECT * FROM chats WHERE chat_id=%s", (chat_id,))

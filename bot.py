@@ -555,19 +555,15 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
         if task_type == 'oe':
             db.update_oe_task_status(conf['task_id'], 'active')
 
-        await q.edit_message_text(
-            f"✅ Отлично, <b>{admin_name}</b>! Вы подтвердили старт задания <b>{task_name}</b>.",
-            parse_mode=ParseMode.HTML
-        )
-
         # Определяем нужный топик
         thread_id = None
         if chat:
             thread_id = chat.get('cyclic_thread_id') if task_type in ('cyclic', 'oe') else chat.get('event_thread_id')
 
         # Публичное уведомление в группу — с именем администратора
+        group_msg_id = None
         try:
-            await context.bot.send_message(
+            sent = await context.bot.send_message(
                 chat_id=chat_id,
                 text=(
                     f"🎮 <b>ЗАДАНИЕ НАЧАЛОСЬ!</b>\n\n"
@@ -577,6 +573,11 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
                 parse_mode=ParseMode.HTML,
                 message_thread_id=thread_id
             )
+            group_msg_id = sent.message_id
+            try:
+                db.update_confirmation_group_msg(conf_id, group_msg_id)
+            except Exception as e:
+                logger.warning(f"update_confirmation_group_msg failed: {e}")
         except Exception as e:
             logger.error(f"Не удалось отправить сообщение в группу {chat_id}: {e}")
             await q.message.reply_text(
@@ -584,6 +585,46 @@ async def admin_confirm_callback(update: Update, context: ContextTypes.DEFAULT_T
                 f"Ошибка: {e}\n\n"
                 f"Убедитесь что бот — администратор группы!"
             )
+
+        # DM админу: подтверждение + кнопка отката
+        undo_kb = [[InlineKeyboardButton("↩️ Отменить (нажал случайно)", callback_data=f"admin_undo|{conf_id}")]]
+        await q.edit_message_text(
+            f"✅ Отлично, <b>{admin_name}</b>! Вы подтвердили старт задания <b>{task_name}</b>.\n\n"
+            f"Если нажали случайно — можно откатить кнопкой ниже.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(undo_kb),
+        )
+
+    elif action == "admin_undo":
+        # Откат случайного подтверждения «Я поставил»
+        if conf['status'] != 'completed':
+            await q.edit_message_text("⚠️ Откатывать нечего — подтверждение не в статусе «завершено».")
+            return
+        # Возвращаем задание в pending
+        if task_type == 'oe':
+            try:
+                db.update_oe_task_status(conf['task_id'], 'pending')
+            except Exception as e:
+                logger.warning(f"undo: reset oe status failed: {e}")
+        # Удаляем публикацию из группы
+        gm_id = conf.get('group_msg_id')
+        if gm_id:
+            try:
+                await context.bot.delete_message(chat_id=chat_id, message_id=gm_id)
+            except Exception as e:
+                logger.warning(f"undo: delete group msg failed: {e}")
+        # Сбрасываем confirmation обратно в pending_take — чтобы другой админ мог взять
+        try:
+            db.update_confirmation_status(conf_id, 'pending_take')
+        except Exception as e:
+            logger.warning(f"undo: reset conf status failed: {e}")
+        retry_kb = [[InlineKeyboardButton("✅ Я принял(а), готов ставить", callback_data=f"admin_take|{conf_id}")]]
+        await q.edit_message_text(
+            f"↩️ Откат выполнен. Задание <b>{task_name}</b> снова в статусе «не поставлено».\n"
+            f"Публикация в группе удалена. Если хотите попробовать ещё раз — нажмите кнопку ниже.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(retry_kb),
+        )
 
     elif action == "admin_finish_event":
         task_id = conf['task_id']
@@ -1600,6 +1641,15 @@ async def _oe_finalize_setup(update: Update, context: ContextTypes.DEFAULT_TYPE)
         db.update_oe_start(ud['oe_chat_id'], ud['oe_start_date'])
     except Exception:
         pass
+    # Сохраняем оригинальный шаблон (время + последовательность) — для сброса дня к исходнику
+    try:
+        db.save_oe_template(
+            ud['oe_chat_id'],
+            ud['oe_time1'], ud['oe_seq1'],
+            ud['oe_time2'], ud['oe_seq2'],
+        )
+    except Exception as e:
+        logger.warning(f"save_oe_template failed: {e}")
 
     _wizard_exit(context)
     kb = [[InlineKeyboardButton("Вернуться в меню", callback_data="menu|back")]]
@@ -1733,69 +1783,58 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _show_oe_manage(update, context)
         
     elif action == "resume":
-        text = "Вы возобновляете расписание.\n<b>Какое задание вы будете ставить ПРЯМО СЕЙЧАС?</b>\nБот пересчитает всё оставшееся расписание на сегодня, отталкиваясь от текущего времени."
-        kb = []
-        row = []
-        for t in OE_TASK_TYPES:
-            row.append(InlineKeyboardButton(t, callback_data=f"oemng|resume_with|{t}"))
-            if len(row) == 2:
-                kb.append(row)
-                row = []
-        if row: kb.append(row)
-        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
-        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
-        
-    elif action == "resume_with":
-        task_name = parts[2]
-        from oe_templates import TASK_TYPES
-        
-        # Получаем все оставшиеся задачи на сегодня
+        # Показываем первую pending-задачу и спрашиваем подтверждение — без переименования
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
-        pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped')]
-        
+        pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped', 'active')]
         if not pending_tasks:
             db.set_oe_paused(chat_id, False)
-            await q.edit_message_text("✅ Расписание возобновлено, но на сегодня заданий больше нет.")
+            await q.edit_message_text(
+                "✅ Расписание возобновлено, но на сегодня невыполненных заданий не осталось.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")]]),
+            )
             return
-            
-        # Начинаем пересчет с текущего времени
+        next_task = pending_tasks[0]
+        text = (
+            "▶️ <b>Возобновление расписания</b>\n\n"
+            f"Ближайшее невыполненное задание: <b>{escape_html(next_task['name'])}</b>\n"
+            f"После возобновления оно стартует ПРЯМО СЕЙЧАС. Остальные pending-задачи "
+            f"сдвинутся последовательно от текущего времени, имена и порядок сохранятся."
+        )
+        kb = [
+            [InlineKeyboardButton(f"✅ Возобновить с '{next_task['name']}'", callback_data="oemng|resume_now")],
+            [InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")],
+        ]
+        await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+    elif action == "resume_now":
+        from oe_templates import TASK_TYPES
+        tasks = db.get_oe_tasks_for_date(chat_id, today_str)
+        pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped', 'active')]
+        if not pending_tasks:
+            db.set_oe_paused(chat_id, False)
+            await q.edit_message_text("✅ Расписание возобновлено, но невыполненных заданий нет.")
+            return
         current_dt = now
-        
-        for t in pending_tasks:
-            # Первое задание будет тем, которое выбрал юзер, если это первый проход? 
-            # Нет, юзер ставит СЕЙЧАС задачу task_name.
-            # Если текущая первая задача в расписании не совпадает, мы можем просто поменять её тип, или оставить как есть.
-            # В ТЗ сказано "Выбирает Башни, бот генерирует новое время". Давайте просто сдвигать старт ПЕРВОЙ задачи на СЕЙЧАС.
-            pass
-            
-        # На самом деле, нужно заменить ПЕРВУЮ невыполненную задачу на выбранную, и пересчитать время для всех.
-        first_task = pending_tasks[0]
-        db.update_oe_task(first_task['id'], name=task_name)
-        pending_tasks[0]['name'] = task_name
-        
         for t in pending_tasks:
             duration = TASK_TYPES.get(t['name'], 150)
             start_str = current_dt.strftime('%H:%M')
             end_dt = current_dt + timedelta(minutes=duration)
             end_str = end_dt.strftime('%H:%M')
-            
-            db.update_oe_task_times(t['id'], start_str, end_str, today_str) # TODO: если переходит за полночь, можно менять task_date
+            db.update_oe_task_times(t['id'], start_str, end_str, today_str)
             current_dt = end_dt
-            
         db.set_oe_paused(chat_id, False)
-        
-        # Уведомляем группу
+        first_name = pending_tasks[0]['name']
         chat = db.get_chat(chat_id)
-        thread_id = chat.get('cyclic_thread_id')
+        thread_id = chat.get('cyclic_thread_id') if chat else None
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
-                text=f"▶️ <b>Огненная Экспедиция возобновлена!</b>\n\n⚔️ Текущее задание: <b>{task_name}</b>",
+                text=f"▶️ <b>Огненная Экспедиция возобновлена!</b>\n\n⚔️ Текущее задание: <b>{first_name}</b>",
                 parse_mode=ParseMode.HTML,
-                message_thread_id=thread_id
+                message_thread_id=thread_id,
             )
-        except: pass
-        
+        except Exception:
+            pass
         await _show_oe_manage(update, context)
         
     elif action == "delete":
@@ -1867,9 +1906,75 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 InlineKeyboardButton(f"✏️ {t['start_time']} {t['name']}", callback_data=f"taskmng|edit|oe_all|{t['id']}"),
                 InlineKeyboardButton("🗑", callback_data=f"taskmng|del|oe_all|{t['id']}"),
             ])
+        kb.append([InlineKeyboardButton("🔄 Сбросить этот день к шаблону", callback_data=f"oemng|reset_day|{n}")])
         kb.append([InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")])
         kb.append([InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
+
+    elif action == "reset_day":
+        n = int(parts[2])
+        tpl = db.get_oe_template(chat_id)
+        if not tpl:
+            await q.edit_message_text(
+                "⚠️ Оригинальный шаблон не сохранён (ОЭ настраивалась до обновления).\n"
+                "Настройте заново: «🛡 Настроить ОЭ» — шаблон сохранится и будет доступен для сброса.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")]]),
+            )
+            return
+        chat_row = db.get_chat(chat_id) or {}
+        start_date_str = chat_row.get('oe_start_date')
+        if not start_date_str:
+            await q.edit_message_text(
+                "⚠️ Не известна дата старта ОЭ — нельзя пересчитать день.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")]]),
+            )
+            return
+        from datetime import datetime as _dt
+        from oe_templates import calc_schedule
+        start_dt = _dt.strptime(start_date_str, "%d.%m.%Y")
+        date_of_day = (start_dt + timedelta(days=n - 1)).strftime("%d.%m.%Y")
+        week_num = ((n - 1) // 7) + 1
+        # Определяем какой шаблон применить: дни 1-6 → шаблон 1, 7-21 → шаблон 2
+        if n <= 6:
+            tpl_start, tpl_seq = tpl['week1_start'], tpl['week1_seq']
+        else:
+            tpl_start, tpl_seq = tpl['week2_start'], tpl['week2_seq']
+        if not tpl_start or not tpl_seq:
+            await q.edit_message_text(
+                "⚠️ Шаблон повреждён (нет времени/последовательности).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К выбору дня", callback_data="oemng|pick_day")]]),
+            )
+            return
+        # Сохраняем notify из любого существующего задания этого дня (если есть)
+        all_oe = db.get_all_oe_tasks(chat_id)
+        samples = [t for t in all_oe if t['day_num'] == n]
+        admin_notify = (samples[0].get('admin_notify_minutes') if samples else None) or '30,15,5'
+        player_notify = (samples[0].get('player_notify_minutes') if samples else None) or '15,0'
+        # Удаляем и пересоздаём
+        try:
+            db.delete_oe_tasks_by_day_range(chat_id, n, n)
+        except Exception as e:
+            logger.warning(f"reset_day delete failed: {e}")
+        tasks_tmpl = calc_schedule(tpl_start, tpl_seq)
+        for t in tasks_tmpl:
+            db.add_oe_task(
+                chat_id=chat_id,
+                name=t['name'],
+                task_date=date_of_day,
+                start_time=t['start_time'],
+                end_time=t['end_time'],
+                week_num=week_num,
+                day_num=n,
+                admin_notify=admin_notify,
+                player_notify=player_notify,
+            )
+        await q.edit_message_text(
+            f"✅ День {n} ({date_of_day}) сброшен к оригинальному шаблону.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📅 К выбору дня", callback_data="oemng|pick_day")],
+                [InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")],
+            ]),
+        )
 
 
 # ─── Редактор шаблона ОЭ (первые 6 / 7–21) ────────────────────────────────────
@@ -3035,7 +3140,7 @@ def main():
     
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu\|"))
     app.add_handler(CallbackQueryHandler(setgroup_callback, pattern=r"^setgroup\|"))
-    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_finish_event\|"))
+    app.add_handler(CallbackQueryHandler(admin_confirm_callback, pattern=r"^admin_take\||^admin_done\||^admin_undo\||^admin_finish_event\|"))
     app.add_handler(CallbackQueryHandler(oe_manage_callback, pattern=r"^oemng\|(?!edit_tpl\|)"))
     app.add_handler(CallbackQueryHandler(daily_plan_callback, pattern=r"^plan\|"))
     app.add_handler(CallbackQueryHandler(ai_wizard_callback, pattern=r"^ai_wiz\|"))
