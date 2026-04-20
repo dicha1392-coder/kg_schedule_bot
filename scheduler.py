@@ -224,6 +224,8 @@ class TaskScheduler:
 
         raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '30,15,5'
         thresholds = _parse_minutes_csv(raw) or [30, 15, 5]
+        # Кнопка «Я принял» — только на последнем (минимальном) пороге; ранние — просто инфо
+        confirm_thresh = min(thresholds) if thresholds else None
 
         admins = db.get_all_group_admins()
         group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
@@ -234,15 +236,20 @@ class TaskScheduler:
                 if db.get_pending_confirmations_for_task('oe', task['id'], trigger_key):
                     continue
 
+                is_confirm = (thresh == confirm_thresh)
+                # Всегда создаём запись — для дедупа. Кнопка показывается только если is_confirm.
                 conf_id = db.add_confirmation('oe', task['id'], chat_id, trigger_key)
                 msg = (
                     f"🏠 Группа: <b>{group_title}</b>\n"
                     f"🛡 <b>Огненная Экспедиция!</b>\n"
                     f"Задание <b>{task['name']}</b> (старт в <code>{task['start_time']}</code>) "
                     f"начнётся через {thresh} мин!\n"
-                    f"Пора заходить в игру и ставить задание."
+                    + ("Пора заходить в игру и ставить задание." if is_confirm else "Напоминание, готовимся.")
                 )
-                kb = [[InlineKeyboardButton("✅ Я принял(а), готов ставить", callback_data=f"admin_take|{conf_id}")]]
+                markup = None
+                if is_confirm:
+                    kb = [[InlineKeyboardButton("✅ Я принял(а), готов ставить", callback_data=f"admin_take|{conf_id}")]]
+                    markup = InlineKeyboardMarkup(kb)
 
                 for admin in admins:
                     if db.get_admin_active_chat(admin['user_id']) == chat_id:
@@ -251,11 +258,11 @@ class TaskScheduler:
                                 chat_id=admin['user_id'],
                                 text=msg,
                                 parse_mode=ParseMode.HTML,
-                                reply_markup=InlineKeyboardMarkup(kb)
+                                reply_markup=markup
                             )
                             logger.info(
                                 f"[OE] Уведомление за {thresh} мин отправлено адм {admin['user_id']} "
-                                f"по заданию '{task['name']}' (chat={chat_id})"
+                                f"по заданию '{task['name']}' (chat={chat_id}, button={is_confirm})"
                             )
                         except Exception as e:
                             logger.warning(f"[OE] Не отправить уведомление адм {admin['user_id']}: {e}")
