@@ -184,6 +184,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     admin = await is_admin(update, context)
     if admin:
+        # Если юзер вернулся после блокировки — сбрасываем флаг,
+        # чтобы при следующей блокировке суперу снова пришло уведомление.
+        try:
+            db.set_admin_block_notified(update.effective_user.id, False)
+        except Exception:
+            pass
         await send_admin_menu(update, context)
     else:
         await update.message.reply_text(
@@ -292,6 +298,10 @@ async def cmd_notify_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         db.register_group_admin(uid, user.username or '', user.full_name or '')
     db.set_admin_notify(uid, True)
+    try:
+        db.set_admin_block_notified(uid, False)
+    except Exception:
+        pass
     await update.message.reply_text(
         "🔔 Уведомления включены. Буду присылать вам задания в ЛС.",
         parse_mode=ParseMode.HTML,
@@ -370,6 +380,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         uid = update.effective_user.id
         cur = db.get_admin_notify(uid)
         db.set_admin_notify(uid, not cur)
+        if not cur:
+            # включили — сбросим флаг «супер уже в курсе что блокнут»
+            try:
+                db.set_admin_block_notified(uid, False)
+            except Exception:
+                pass
         new_state = "ВКЛ" if not cur else "ВЫКЛ"
         try:
             await q.answer(f"Уведомления: {new_state}", show_alert=False)
@@ -3181,12 +3197,21 @@ async def post_init(application: Application):
         BotCommand("start", "Главное меню (для админов)"),
         BotCommand("schedule", "Расписание на сегодня"),
         BotCommand("week", "Расписание на неделю"),
+        BotCommand("notify_on", "Включить уведомления в ЛС"),
+        BotCommand("notify_off", "Выключить уведомления в ЛС"),
         BotCommand("setchat", "Подключить группу к боту"),
         BotCommand("set_oe_topic", "Тема для ОЭ (внутри топика)"),
         BotCommand("set_event_topic", "Тема для событий (внутри топика)")
     ]
     await application.bot.set_my_commands(commands)
     logger.info("Команды бота успешно обновлены.")
+    # Чистим старые Forbidden/blocked записи — они уже обработаны, AI-супервизор
+    # не должен по ним жаловаться снова.
+    try:
+        db.purge_forbidden_logs()
+        logger.info("Старые логи блокировок очищены.")
+    except Exception as e:
+        logger.warning(f"purge_forbidden_logs failed: {e}")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):

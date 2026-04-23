@@ -185,6 +185,11 @@ class SqliteDatabase:
             self.conn.execute("ALTER TABLE group_admins ADD COLUMN notify_enabled INTEGER DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+        # Флаг: мы уже уведомили супер-админа о том что этот юзер заблокировал бота
+        try:
+            self.conn.execute("ALTER TABLE group_admins ADD COLUMN block_notified INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     # в”Ђв”Ђ Audit log в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -583,6 +588,34 @@ class SqliteDatabase:
         val = row[0] if not isinstance(row, dict) else row.get('notify_enabled')
         return bool(val)
 
+    def is_admin_block_notified(self, user_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT block_notified FROM group_admins WHERE user_id=?", (user_id,)
+        ).fetchone()
+        if not row:
+            return False
+        val = row[0] if not isinstance(row, dict) else row.get('block_notified')
+        return bool(val)
+
+    def set_admin_block_notified(self, user_id: int, flag: bool):
+        self.conn.execute(
+            "UPDATE group_admins SET block_notified=? WHERE user_id=?",
+            (1 if flag else 0, user_id),
+        )
+        self.conn.commit()
+
+    def purge_forbidden_logs(self):
+        """Чистим system_logs от записей про блокировку бота — чтобы AI-супервизор
+        не бубнил про них снова и снова."""
+        try:
+            self.conn.execute(
+                "DELETE FROM system_logs "
+                "WHERE error_msg LIKE '%Forbidden%' OR error_msg LIKE '%was blocked%' OR error_msg LIKE '%blocked by the user%'"
+            )
+            self.conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
     # в”Ђв”Ђ РђРєС‚РёРІРЅР°СЏ РіСЂСѓРїРїР° Р°РґРјРёРЅР° (РґР»СЏ Р»РёС‡РЅРѕРіРѕ С‡Р°С‚Р°) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self.conn.execute(
@@ -740,8 +773,13 @@ class SqliteDatabase:
         self.conn.commit()
 
     def get_recent_logs(self, limit=10):
+        # Исключаем Forbidden/blocked — по ним мы уже уведомили супер-админа один раз.
         rows = self.conn.execute(
-            "SELECT * FROM system_logs ORDER BY timestamp DESC LIMIT ?",
+            "SELECT * FROM system_logs "
+            "WHERE COALESCE(error_msg,'') NOT LIKE '%Forbidden%' "
+            "AND COALESCE(error_msg,'') NOT LIKE '%was blocked%' "
+            "AND COALESCE(error_msg,'') NOT LIKE '%blocked by the user%' "
+            "ORDER BY timestamp DESC LIMIT ?",
             (int(limit),)
         ).fetchall()
         return [dict(r) for r in rows]
@@ -914,6 +952,7 @@ class PostgresDatabase:
             "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week2_seq TEXT",
             "ALTER TABLE pending_confirmations ADD COLUMN IF NOT EXISTS group_msg_id BIGINT",
             "ALTER TABLE group_admins ADD COLUMN IF NOT EXISTS notify_enabled BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE group_admins ADD COLUMN IF NOT EXISTS block_notified BOOLEAN DEFAULT FALSE",
         ]
         for m in safe_migrations:
             try:
@@ -1219,6 +1258,31 @@ class PostgresDatabase:
         val = row.get('notify_enabled') if isinstance(row, dict) else row[0]
         return bool(val)
 
+    def is_admin_block_notified(self, user_id: int) -> bool:
+        row = self._fetchone(
+            "SELECT block_notified FROM group_admins WHERE user_id=%s", (user_id,)
+        )
+        if not row:
+            return False
+        val = row.get('block_notified') if isinstance(row, dict) else row[0]
+        return bool(val)
+
+    def set_admin_block_notified(self, user_id: int, flag: bool):
+        self._execute(
+            "UPDATE group_admins SET block_notified=%s WHERE user_id=%s",
+            (bool(flag), user_id),
+        )
+
+    def purge_forbidden_logs(self):
+        try:
+            self._execute(
+                "DELETE FROM system_logs "
+                "WHERE error_msg ILIKE %s OR error_msg ILIKE %s OR error_msg ILIKE %s",
+                ('%Forbidden%', '%was blocked%', '%blocked by the user%'),
+            )
+        except Exception:
+            pass
+
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self._execute(
             "INSERT INTO settings (key, value) VALUES (%s,%s) "
@@ -1348,7 +1412,14 @@ class PostgresDatabase:
         )
 
     def get_recent_logs(self, limit=10):
-        return self._fetchall("SELECT * FROM system_logs ORDER BY timestamp DESC LIMIT %s", (int(limit),))
+        return self._fetchall(
+            "SELECT * FROM system_logs "
+            "WHERE COALESCE(error_msg,'') NOT ILIKE %s "
+            "AND COALESCE(error_msg,'') NOT ILIKE %s "
+            "AND COALESCE(error_msg,'') NOT ILIKE %s "
+            "ORDER BY timestamp DESC LIMIT %s",
+            ('%Forbidden%', '%was blocked%', '%blocked by the user%', int(limit)),
+        )
 
     def clear_old_logs(self, days=7):
         # simplest: clear all when days=0, else clear older

@@ -41,6 +41,38 @@ class TaskScheduler:
         self.bot = bot
         self.db = db
 
+    async def _handle_admin_blocked(self, admin: dict, source: str):
+        """Юзер заблокировал бота. Выключаем ему уведомления.
+        Один раз сообщаем супер-админу и больше не тревожим."""
+        from telegram.constants import ParseMode
+        uid = admin.get('user_id')
+        try:
+            db.set_admin_notify(uid, False)
+        except Exception:
+            pass
+        try:
+            already = db.is_admin_block_notified(uid)
+        except Exception:
+            already = True  # если флаг недоступен — лучше промолчать чем спамить
+        if already:
+            return
+        name = admin.get('full_name') or admin.get('username') or str(uid)
+        text = (
+            f"ℹ️ <b>Админ отключился от бота</b>\n\n"
+            f"Пользователь <b>{name}</b> (id <code>{uid}</code>) заблокировал бота "
+            f"(источник: {source}). Уведомления ему отключены, больше не будут приходить.\n"
+            f"Если захочет вернуться — нажмёт /start или /notify_on в ЛС."
+        )
+        for sa in SUPERADMIN_IDS:
+            try:
+                await self.bot.send_message(chat_id=sa, text=text, parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+        try:
+            db.set_admin_block_notified(uid, True)
+        except Exception:
+            pass
+
     # ── Основная точка входа (вызывается из job_queue) ───────────────────────
 
     async def _check_tasks(self):
@@ -130,10 +162,7 @@ class TaskScheduler:
                             )
                         except Forbidden:
                             logger.info(f"[Cyclic] адм {admin['user_id']} блокнул бота — отключаю уведомления")
-                            try:
-                                db.set_admin_notify(admin['user_id'], False)
-                            except Exception:
-                                pass
+                            await self._handle_admin_blocked(admin, 'Cyclic')
                         except Exception as e:
                             logger.warning(f"[Cyclic] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
@@ -195,10 +224,7 @@ class TaskScheduler:
                             )
                         except Forbidden:
                             logger.info(f"[Event] адм {admin['user_id']} блокнул бота — отключаю уведомления")
-                            try:
-                                db.set_admin_notify(admin['user_id'], False)
-                            except Exception:
-                                pass
+                            await self._handle_admin_blocked(admin, 'Event')
                         except Exception as e:
                             logger.warning(f"[Event] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
@@ -280,10 +306,7 @@ class TaskScheduler:
                             )
                         except Forbidden:
                             logger.info(f"[OE] адм {admin['user_id']} блокнул бота — отключаю уведомления")
-                            try:
-                                db.set_admin_notify(admin['user_id'], False)
-                            except Exception:
-                                pass
+                            await self._handle_admin_blocked(admin, 'OE')
                         except Exception as e:
                             logger.warning(f"[OE] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
