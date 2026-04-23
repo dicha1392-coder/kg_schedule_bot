@@ -275,6 +275,41 @@ async def _show_choose_group_menu(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
 
 
+async def cmd_notify_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != Chat.PRIVATE:
+        return
+    uid = update.effective_user.id
+    user = update.effective_user
+    # Регистрируем на случай если админа ещё нет в таблице
+    if not db.is_known_group_admin(uid):
+        chats = await _get_manageable_chats(context.bot, uid)
+        if not chats and not is_superadmin(uid):
+            await update.message.reply_text(
+                "⚠️ Вы не администратор ни одной подключённой группы. "
+                "Сначала добавьте бота в группу и выполните /setchat.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        db.register_group_admin(uid, user.username or '', user.full_name or '')
+    db.set_admin_notify(uid, True)
+    await update.message.reply_text(
+        "🔔 Уведомления включены. Буду присылать вам задания в ЛС.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def cmd_notify_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_chat.type != Chat.PRIVATE:
+        return
+    uid = update.effective_user.id
+    db.set_admin_notify(uid, False)
+    await update.message.reply_text(
+        "🔕 Уведомления выключены. Не буду больше присылать задания в ЛС.\n"
+        "Снова включить: /notify_on",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     active_chat_id = db.get_admin_active_chat(uid)
@@ -284,6 +319,8 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if c: active_label = c['chat_title']
 
     ai_badge = " 🤖" if (NVIDIA_API_KEY or GROQ_API_KEY) else ""
+    notify_on = db.get_admin_notify(uid)
+    notify_label = "🔔 Уведомления: ВКЛ" if notify_on else "🔕 Уведомления: ВЫКЛ"
     kb = [
         [InlineKeyboardButton("🔄 Выбрать группу", callback_data="menu|choose_group")],
         [InlineKeyboardButton("🛡 Настроить ОЭ (21 день)", callback_data="start_oe_setup")],
@@ -291,11 +328,18 @@ async def send_admin_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🔥 Добавить разовое событие", callback_data="start_add_event")],
         [InlineKeyboardButton(f"📅 План на день{ai_badge}", callback_data="menu|daily_plan")],
         [InlineKeyboardButton("📋 Список всех заданий", callback_data="menu|list_tasks")],
+        [InlineKeyboardButton(notify_label, callback_data="menu|notify_toggle")],
         [InlineKeyboardButton("📖 Инструкция по настройке", callback_data="menu|instruction")],
     ]
+    notify_hint = (
+        "🔔 Уведомления о заданиях: <b>включены</b> (получаете в ЛС)."
+        if notify_on else
+        "🔕 Уведомления о заданиях: <b>выключены</b>. Нажмите кнопку ниже, если хотите их получать."
+    )
     text = (
         f"🎮 <b>Главное меню администратора</b>\n\n"
-        f"📌 Текущая группа: <b>{active_label}</b>\n\n"
+        f"📌 Текущая группа: <b>{active_label}</b>\n"
+        f"{notify_hint}\n\n"
         f"Выберите действие:"
     )
     if update.callback_query:
@@ -322,6 +366,16 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _show_daily_plan_menu(update, context)
     elif action == "instruction":
         await _show_instruction(update, context)
+    elif action == "notify_toggle":
+        uid = update.effective_user.id
+        cur = db.get_admin_notify(uid)
+        db.set_admin_notify(uid, not cur)
+        new_state = "ВКЛ" if not cur else "ВЫКЛ"
+        try:
+            await q.answer(f"Уведомления: {new_state}", show_alert=False)
+        except Exception:
+            pass
+        await send_admin_menu(update, context)
 
 async def _show_instruction(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1783,7 +1837,8 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await _show_oe_manage(update, context)
         
     elif action == "resume":
-        # Показываем первую pending-задачу и спрашиваем подтверждение — без переименования
+        # Показываем список всех невыполненных задач — пользователь сам выбирает,
+        # какое ставить прямо сейчас. Остальные сдвинутся следом в исходном порядке.
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
         pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped', 'active')]
         if not pending_tasks:
@@ -1793,29 +1848,41 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")]]),
             )
             return
-        next_task = pending_tasks[0]
         text = (
             "▶️ <b>Возобновление расписания</b>\n\n"
-            f"Ближайшее невыполненное задание: <b>{escape_html(next_task['name'])}</b>\n"
-            f"После возобновления оно стартует ПРЯМО СЕЙЧАС. Остальные pending-задачи "
-            f"сдвинутся последовательно от текущего времени, имена и порядок сохранятся."
+            "Выберите задание, которое хотите поставить <b>прямо сейчас</b>.\n"
+            "Остальные невыполненные задания сдвинутся следом в исходном порядке.\n"
+            "Уже выполненные задания не трогаем."
         )
-        kb = [
-            [InlineKeyboardButton(f"✅ Возобновить с '{next_task['name']}'", callback_data="oemng|resume_now")],
-            [InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")],
-        ]
+        kb = []
+        for t in pending_tasks:
+            label = f"▶️ {t['name']} (было {t['start_time']})"
+            # usage: oemng|resume_pick|{task_id}
+            kb.append([InlineKeyboardButton(label, callback_data=f"oemng|resume_pick|{t['id']}")])
+        kb.append([InlineKeyboardButton("Отмена", callback_data="menu|oe_manage")])
         await q.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb), parse_mode=ParseMode.HTML)
 
-    elif action == "resume_now":
+    elif action == "resume_pick":
         from oe_templates import TASK_TYPES
+        try:
+            picked_id = int(parts[2])
+        except (IndexError, ValueError):
+            await q.edit_message_text("⚠️ Неверные параметры.")
+            return
         tasks = db.get_oe_tasks_for_date(chat_id, today_str)
         pending_tasks = [t for t in tasks if t['status'] not in ('completed', 'skipped', 'active')]
-        if not pending_tasks:
-            db.set_oe_paused(chat_id, False)
-            await q.edit_message_text("✅ Расписание возобновлено, но невыполненных заданий нет.")
+        picked = next((t for t in pending_tasks if t['id'] == picked_id), None)
+        if not picked:
+            await q.edit_message_text(
+                "⚠️ Задание не найдено среди невыполненных. Возможно, оно уже выполнено.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 К управлению ОЭ", callback_data="menu|oe_manage")]]),
+            )
             return
+        # Новый порядок: picked первый, остальные — в исходном относительном порядке.
+        rest = [t for t in pending_tasks if t['id'] != picked_id]
+        new_order = [picked] + rest
         current_dt = now
-        for t in pending_tasks:
+        for t in new_order:
             duration = TASK_TYPES.get(t['name'], 150)
             start_str = current_dt.strftime('%H:%M')
             end_dt = current_dt + timedelta(minutes=duration)
@@ -1823,7 +1890,7 @@ async def oe_manage_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             db.update_oe_task_times(t['id'], start_str, end_str, today_str)
             current_dt = end_dt
         db.set_oe_paused(chat_id, False)
-        first_name = pending_tasks[0]['name']
+        first_name = picked['name']
         chat = db.get_chat(chat_id)
         thread_id = chat.get('cyclic_thread_id') if chat else None
         try:
@@ -3132,6 +3199,8 @@ def main():
     app.add_error_handler(on_error)
     
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("notify_on", cmd_notify_on))
+    app.add_handler(CommandHandler("notify_off", cmd_notify_off))
     app.add_handler(CommandHandler("setchat", cmd_setchat))
     app.add_handler(CommandHandler("set_oe_topic", cmd_set_oe_topic))
     app.add_handler(CommandHandler("set_event_topic", cmd_set_event_topic))

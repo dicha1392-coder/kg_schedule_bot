@@ -180,6 +180,11 @@ class SqliteDatabase:
             self.conn.execute("ALTER TABLE pending_confirmations ADD COLUMN group_msg_id INTEGER")
         except sqlite3.OperationalError:
             pass
+        # Opt-in уведомления в ЛС: 0 = не присылать, 1 = присылать
+        try:
+            self.conn.execute("ALTER TABLE group_admins ADD COLUMN notify_enabled INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     # в”Ђв”Ђ Audit log в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -555,6 +560,29 @@ class SqliteDatabase:
         rows = self.conn.execute("SELECT * FROM group_admins").fetchall()
         return [dict(r) for r in rows]
 
+    def get_notify_admins(self) -> list:
+        """Только те, кто подписан на уведомления (opt-in)."""
+        rows = self.conn.execute(
+            "SELECT * FROM group_admins WHERE COALESCE(notify_enabled, 0) = 1"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_admin_notify(self, user_id: int, enabled: bool):
+        self.conn.execute(
+            "UPDATE group_admins SET notify_enabled=? WHERE user_id=?",
+            (1 if enabled else 0, user_id),
+        )
+        self.conn.commit()
+
+    def get_admin_notify(self, user_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT notify_enabled FROM group_admins WHERE user_id=?", (user_id,)
+        ).fetchone()
+        if not row:
+            return False
+        val = row[0] if not isinstance(row, dict) else row.get('notify_enabled')
+        return bool(val)
+
     # в”Ђв”Ђ РђРєС‚РёРІРЅР°СЏ РіСЂСѓРїРїР° Р°РґРјРёРЅР° (РґР»СЏ Р»РёС‡РЅРѕРіРѕ С‡Р°С‚Р°) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self.conn.execute(
@@ -885,6 +913,7 @@ class PostgresDatabase:
             "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week2_start TEXT",
             "ALTER TABLE chats ADD COLUMN IF NOT EXISTS oe_week2_seq TEXT",
             "ALTER TABLE pending_confirmations ADD COLUMN IF NOT EXISTS group_msg_id BIGINT",
+            "ALTER TABLE group_admins ADD COLUMN IF NOT EXISTS notify_enabled BOOLEAN DEFAULT FALSE",
         ]
         for m in safe_migrations:
             try:
@@ -1169,6 +1198,26 @@ class PostgresDatabase:
 
     def get_all_group_admins(self) -> list:
         return self._fetchall("SELECT * FROM group_admins", ())
+
+    def get_notify_admins(self) -> list:
+        return self._fetchall(
+            "SELECT * FROM group_admins WHERE COALESCE(notify_enabled, FALSE) = TRUE", ()
+        )
+
+    def set_admin_notify(self, user_id: int, enabled: bool):
+        self._execute(
+            "UPDATE group_admins SET notify_enabled=%s WHERE user_id=%s",
+            (bool(enabled), user_id),
+        )
+
+    def get_admin_notify(self, user_id: int) -> bool:
+        row = self._fetchone(
+            "SELECT notify_enabled FROM group_admins WHERE user_id=%s", (user_id,)
+        )
+        if not row:
+            return False
+        val = row.get('notify_enabled') if isinstance(row, dict) else row[0]
+        return bool(val)
 
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self._execute(

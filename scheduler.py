@@ -2,6 +2,8 @@ import logging
 from datetime import datetime, timedelta
 import pytz
 
+from telegram.error import Forbidden
+
 from database import Database
 from config import TIMEZONE, SUPERADMIN_IDS
 
@@ -100,7 +102,7 @@ class TaskScheduler:
         raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '30,15,5'
         thresholds = _parse_minutes_csv(raw) or [30, 15, 5]
 
-        admins = db.get_all_group_admins()
+        admins = db.get_notify_admins()
         group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
@@ -126,6 +128,12 @@ class TaskScheduler:
                                 parse_mode=ParseMode.HTML,
                                 reply_markup=InlineKeyboardMarkup(kb)
                             )
+                        except Forbidden:
+                            logger.info(f"[Cyclic] адм {admin['user_id']} блокнул бота — отключаю уведомления")
+                            try:
+                                db.set_admin_notify(admin['user_id'], False)
+                            except Exception:
+                                pass
                         except Exception as e:
                             logger.warning(f"[Cyclic] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
@@ -158,7 +166,7 @@ class TaskScheduler:
         raw = task.get('admin_notify_minutes') or task.get('admin_notify') or '0'
         thresholds = _parse_minutes_csv(raw) or [0]
 
-        admins = db.get_all_group_admins()
+        admins = db.get_notify_admins()
         group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
@@ -185,6 +193,12 @@ class TaskScheduler:
                                 parse_mode=ParseMode.HTML,
                                 reply_markup=InlineKeyboardMarkup(kb)
                             )
+                        except Forbidden:
+                            logger.info(f"[Event] адм {admin['user_id']} блокнул бота — отключаю уведомления")
+                            try:
+                                db.set_admin_notify(admin['user_id'], False)
+                            except Exception:
+                                pass
                         except Exception as e:
                             logger.warning(f"[Event] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
@@ -227,7 +241,7 @@ class TaskScheduler:
         # Кнопка «Я принял» — только на последнем (минимальном) пороге; ранние — просто инфо
         confirm_thresh = min(thresholds) if thresholds else None
 
-        admins = db.get_all_group_admins()
+        admins = db.get_notify_admins()
         group_title = (chat_row or {}).get('chat_title') or f"чат {chat_id}"
 
         for thresh in thresholds:
@@ -264,6 +278,12 @@ class TaskScheduler:
                                 f"[OE] Уведомление за {thresh} мин отправлено адм {admin['user_id']} "
                                 f"по заданию '{task['name']}' (chat={chat_id}, button={is_confirm})"
                             )
+                        except Forbidden:
+                            logger.info(f"[OE] адм {admin['user_id']} блокнул бота — отключаю уведомления")
+                            try:
+                                db.set_admin_notify(admin['user_id'], False)
+                            except Exception:
+                                pass
                         except Exception as e:
                             logger.warning(f"[OE] Не отправить уведомление адм {admin['user_id']}: {e}")
                             self.db.log_system_event(chat_id, admin['user_id'], 'notify_fail', e)
