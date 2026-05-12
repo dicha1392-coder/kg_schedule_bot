@@ -411,7 +411,21 @@ class TaskScheduler:
                 logger.error(f"[ToDo] Ошибка публикации плана #{todo.get('id')}: {e}")
 
     async def run_ai_supervisor(self):
-        """AI-Супервизор анализирует состояние системы и сообщает админам об ошибках."""
+        """AI-Супервизор анализирует состояние системы и сообщает админам об ошибках.
+        Кулдаун 1 час — чтобы не спамить при одной и той же волне ошибок."""
+        # Кулдаун: не чаще одного раза в час
+        try:
+            last_str = self.db.get_supervisor_last_notified()
+            if last_str:
+                last_dt = datetime.fromisoformat(last_str)
+                tz = pytz.timezone('Europe/Moscow')
+                if last_dt.tzinfo is None:
+                    last_dt = tz.localize(last_dt)
+                if datetime.now(tz) - last_dt < timedelta(hours=1):
+                    return
+        except Exception:
+            pass
+
         recent_fails = self.db.get_recent_logs(20)
         if not recent_fails:
             return
@@ -422,7 +436,7 @@ class TaskScheduler:
         report = await get_ai_diagnostics(recent_fails)
 
         if report and "ВСЁ ХОРОШО" not in report.upper():
-            # Отправляем супер-админам или всем админам группы
+            # Отправляем супер-админам
             for admin_id in SUPERADMIN_IDS:
                 try:
                     await self.bot.send_message(
@@ -432,8 +446,14 @@ class TaskScheduler:
                     )
                 except Exception:
                     pass
-            # Чистим логи старше 7 дней (чтобы таблица не разрасталась, но сохраняла контекст)
+            # Запоминаем время отправки, чтобы не спамить
             try:
-                self.db.clear_old_logs(7)
+                tz = pytz.timezone('Europe/Moscow')
+                self.db.set_supervisor_last_notified(datetime.now(tz).isoformat())
+            except Exception as e:
+                logger.warning(f"[Supervisor] set_supervisor_last_notified failed: {e}")
+            # Чистим отправленные логи чтобы следующий запуск не видел те же ошибки
+            try:
+                self.db.clear_old_logs(0)
             except Exception as e:
                 logger.warning(f"[Supervisor] clear_old_logs failed: {e}")

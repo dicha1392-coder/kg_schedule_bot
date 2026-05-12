@@ -23,6 +23,7 @@ from database import Database
 from config import BOT_TOKEN, TIMEZONE, SUPERADMIN_IDS, GROQ_API_KEY, NVIDIA_API_KEY
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 db = Database()
@@ -3205,13 +3206,13 @@ async def post_init(application: Application):
     ]
     await application.bot.set_my_commands(commands)
     logger.info("Команды бота успешно обновлены.")
-    # Чистим старые Forbidden/blocked записи — они уже обработаны, AI-супервизор
-    # не должен по ним жаловаться снова.
+    # Чистим транзиентные логи — AI-супервизор не должен по ним жаловаться.
     try:
         db.purge_forbidden_logs()
-        logger.info("Старые логи блокировок очищены.")
+        db.purge_timeout_logs()
+        logger.info("Старые логи блокировок и таймаутов очищены.")
     except Exception as e:
-        logger.warning(f"purge_forbidden_logs failed: {e}")
+        logger.warning(f"purge logs failed: {e}")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
