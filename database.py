@@ -616,6 +616,17 @@ class SqliteDatabase:
         except sqlite3.OperationalError:
             pass
 
+    def purge_timeout_logs(self):
+        """Чистим транзиентные сетевые ошибки — AI-супервизор не должен их эскалировать."""
+        try:
+            self.conn.execute(
+                "DELETE FROM system_logs "
+                "WHERE error_msg LIKE '%Timed out%' OR error_msg LIKE '%TimedOut%'"
+            )
+            self.conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
     # в”Ђв”Ђ РђРєС‚РёРІРЅР°СЏ РіСЂСѓРїРїР° Р°РґРјРёРЅР° (РґР»СЏ Р»РёС‡РЅРѕРіРѕ С‡Р°С‚Р°) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self.conn.execute(
@@ -773,12 +784,14 @@ class SqliteDatabase:
         self.conn.commit()
 
     def get_recent_logs(self, limit=10):
-        # Исключаем Forbidden/blocked — по ним мы уже уведомили супер-админа один раз.
+        # Исключаем Forbidden/blocked (разовые уведомления уже отправлены) и TimedOut (транзиентные сетевые ошибки).
         rows = self.conn.execute(
             "SELECT * FROM system_logs "
             "WHERE COALESCE(error_msg,'') NOT LIKE '%Forbidden%' "
             "AND COALESCE(error_msg,'') NOT LIKE '%was blocked%' "
             "AND COALESCE(error_msg,'') NOT LIKE '%blocked by the user%' "
+            "AND COALESCE(error_msg,'') NOT LIKE '%Timed out%' "
+            "AND COALESCE(error_msg,'') NOT LIKE '%TimedOut%' "
             "ORDER BY timestamp DESC LIMIT ?",
             (int(limit),)
         ).fetchall()
@@ -788,6 +801,19 @@ class SqliteDatabase:
         self.conn.execute(
             "DELETE FROM system_logs WHERE timestamp < datetime('now', '-' || ? || ' days')",
             (int(days),)
+        )
+        self.conn.commit()
+
+    def get_supervisor_last_notified(self) -> str:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key='supervisor_last_notified'"
+        ).fetchone()
+        return row['value'] if row else ''
+
+    def set_supervisor_last_notified(self, ts: str):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('supervisor_last_notified', ?)",
+            (ts,)
         )
         self.conn.commit()
 
@@ -1283,6 +1309,16 @@ class PostgresDatabase:
         except Exception:
             pass
 
+    def purge_timeout_logs(self):
+        """Чистим транзиентные сетевые ошибки — AI-супервизор не должен их эскалировать."""
+        try:
+            self._execute(
+                "DELETE FROM system_logs WHERE error_msg ILIKE %s OR error_msg ILIKE %s",
+                ('%Timed out%', '%TimedOut%'),
+            )
+        except Exception:
+            pass
+
     def set_admin_active_chat(self, user_id: int, chat_id: int):
         self._execute(
             "INSERT INTO settings (key, value) VALUES (%s,%s) "
@@ -1412,13 +1448,16 @@ class PostgresDatabase:
         )
 
     def get_recent_logs(self, limit=10):
+        # Исключаем Forbidden/blocked и TimedOut (транзиентные сетевые ошибки).
         return self._fetchall(
             "SELECT * FROM system_logs "
             "WHERE COALESCE(error_msg,'') NOT ILIKE %s "
             "AND COALESCE(error_msg,'') NOT ILIKE %s "
             "AND COALESCE(error_msg,'') NOT ILIKE %s "
+            "AND COALESCE(error_msg,'') NOT ILIKE %s "
+            "AND COALESCE(error_msg,'') NOT ILIKE %s "
             "ORDER BY timestamp DESC LIMIT %s",
-            ('%Forbidden%', '%was blocked%', '%blocked by the user%', int(limit)),
+            ('%Forbidden%', '%was blocked%', '%blocked by the user%', '%Timed out%', '%TimedOut%', int(limit)),
         )
 
     def clear_old_logs(self, days=7):
@@ -1427,6 +1466,17 @@ class PostgresDatabase:
             self._execute("DELETE FROM system_logs", ())
         else:
             self._execute("DELETE FROM system_logs WHERE timestamp < NOW() - (%s || ' days')::interval", (int(days),))
+
+    def get_supervisor_last_notified(self) -> str:
+        row = self._fetchone("SELECT value FROM settings WHERE key='supervisor_last_notified'")
+        return row['value'] if row else ''
+
+    def set_supervisor_last_notified(self, ts: str):
+        self._execute(
+            "INSERT INTO settings (key, value) VALUES ('supervisor_last_notified', %s) "
+            "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+            (ts,),
+        )
 
 
 class Database:
